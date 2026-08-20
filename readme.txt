@@ -337,8 +337,10 @@ Semantic search understands the meaning behind a query, not just keywords. AI Se
 = Is an OpenAI account or API key required? =
 No. AI Search is powered by Queryra's backend — no OpenAI account, no API key management, no per-request costs. One free API key at queryra.com covers everything.
 
-= Does AI Search support multiple languages? =
-Yes. AI Search supports 100+ languages out of the box including Polish, German, French, Spanish, Dutch, Japanese, Czech, and more. No configuration needed — customers search in their native language and find products automatically.
+= Can a customer search in a different language than my products? =
+Cross-language search. A shopper types in one language and finds products described in another. Your catalogue can stay in Finnish while a customer searching in English still finds the part, with no translation layer and no synonym list to maintain.
+
+This is not the same as supporting many languages. A search can index English, French and German perfectly well and still refuse to let a French query reach a German product. Queryra does not work that way: meaning is matched across languages, not within one.
 
 = Will AI Search slow down my WooCommerce store? =
 No. AI Search processes queries via an optimized API. Products are indexed in the background. Search results typically return in under a second — competitive with keyword search for most stores.
