@@ -376,7 +376,7 @@ Categories, tags, and the WooCommerce brand taxonomy continue to work as before.
 
 == Screenshots ==
 
-1. AI search live demo — type "present for my girlfriend" and find gift boxes, skincare sets, perfumes across 200+ WooCommerce products
+1. AI search live demo — type "present for my girlfriend" and find gift boxes, skincare sets, perfumes across 220+ WooCommerce products
 2. Default WooCommerce search vs AI search — same query, 0 results vs relevant products found with semantic search
 3. WooCommerce AI search results — natural language queries return meaningful, ranked products
 4. AI search Setup Wizard — guided WooCommerce setup with one-click product import

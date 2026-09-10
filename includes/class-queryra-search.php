@@ -323,12 +323,23 @@ class Queryra_Search_Integration {
                 $error_msg = $results->get_error_message();
                 $error_data = $results->get_error_data();
 
-                // Special handling for FREE plan window closed
-                $is_window_closed = (strpos($error_msg, 'FREE plan') !== false || strpos($error_msg, 'window') !== false);
-                if ($is_window_closed) {
-                    if ($error_data && isset($error_data['data']['errors']['api_error'][0])) {
-                        $error_info = $error_data['data']['errors']['api_error'][0];
+                // Why the API refused, read from its error code rather than from
+                // its wording. The previous check searched the message for the
+                // phrase 'FREE plan'; when the free tier was renamed the backend
+                // stopped saying it, so the condition went quietly false and every
+                // plan limit was filed as an outage — error telemetry, retry
+                // backoff and all. Nothing failed loudly enough to notice. The
+                // setup wizard has always read this field; search reads it now too,
+                // and the codes live in one list on Queryra_API.
+                $error_info = (isset($error_data['data']['errors']['api_error'][0]) && is_array($error_data['data']['errors']['api_error'][0]))
+                    ? $error_data['data']['errors']['api_error'][0]
+                    : array();
+                $api_error_code = isset($error_info['error']) ? (string) $error_info['error'] : '';
 
+                $is_plan_limit = in_array($api_error_code, Queryra_API::PLAN_LIMIT_ERROR_CODES, true);
+
+                if ($is_plan_limit) {
+                    if (!empty($error_info)) {
                         $updated_status = array(
                             'available' => false,
                             'plan' => 'free',
@@ -345,13 +356,18 @@ class Queryra_Search_Integration {
                 // Emit telemetry — frontend semantic search just silently fell
                 // back to WP keyword search. Without this event we have zero
                 // signal that a customer's search is broken until they email.
-                // Skip the FREE-plan window-closed case: it's a business state,
-                // not a malfunction, and would otherwise flood the channel.
-                if (!$is_window_closed && class_exists('Queryra_Analytics')) {
+                // Skip a recognised plan limit: it's a business state, not a
+                // malfunction, and would otherwise flood the channel.
+                if (!$is_plan_limit && class_exists('Queryra_Analytics')) {
                     Queryra_Analytics::report_error(array(
                         'category' => 'search',
                         'source'   => 'server',
                         'code'     => $results->get_error_code(),
+                        // The code above is always 'api_error' — every failure
+                        // builds the same WP_Error. This carries the API's own
+                        // code, which is what actually separates a plan limit
+                        // from an outage, and is empty when the API sent none.
+                        'api_code' => $api_error_code,
                         'error'    => mb_substr((string) $error_msg, 0, 200),
                     ));
                 }
@@ -360,7 +376,7 @@ class Queryra_Search_Integration {
                 // searches fall back immediately instead of each repeating
                 // the failed call. The window widens with each consecutive
                 // failure, which also rate-limits the error telemetry above.
-                if (!$is_window_closed) {
+                if (!$is_plan_limit) {
                     $failures = (int) get_option(self::API_FAILURES_OPTION, 0) + 1;
                     update_option(self::API_FAILURES_OPTION, $failures, false);
                     set_transient('queryra_api_down', 1, $this->api_backoff_seconds($failures));

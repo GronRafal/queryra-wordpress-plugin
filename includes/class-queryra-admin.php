@@ -12,6 +12,18 @@ if (!defined('ABSPATH')) {
 class Queryra_Admin {
 
     /**
+     * How much of the catalogue must be indexed before the status card calls
+     * AI search healthy, as a percentage.
+     *
+     * Not 100: a catalogue is edited constantly, and a shop that publishes one
+     * product would sit on a warning until the next sync — the false alarm that
+     * kept this card silent in the first place. Ninety leaves room for ordinary
+     * editing while still catching the case this threshold exists for, a third
+     * of the catalogue missing from the index.
+     */
+    const INDEX_COVERAGE_GREEN_PERCENT = 90;
+
+    /**
      * API client
      */
     private $api;
@@ -1619,11 +1631,30 @@ class Queryra_Admin {
                                 <strong style="font-size: 15px;">Sync is a resource-intensive process</strong>
                             </p>
                             <p style="margin: 0 0 10px 0; color: #2c3338; line-height: 1.6;">
-                                Sync analyzes and processes your content for AI understanding. This requires significant computing resources,
-                                so it's <strong>limited to once per month</strong> per account.
+                                Sync analyzes and processes your content for AI understanding. This takes significant
+                                computing resources, so how often it can run depends on your plan.
                             </p>
+                            <?php
+                            // A date computed for THIS account, never a rule restated
+                            // here. Stating the rule is what put "once per month" on
+                            // this screen and kept it there after the rule changed —
+                            // and a rule cannot describe an account whose cadence
+                            // differs without the screen revealing that other cadences
+                            // exist. Until the API sends the date, the Dashboard is the
+                            // only honest answer.
+                            $next_sync = '';
+                            if (isset($status['next_sync_available_at']) && $status['next_sync_available_at'] !== '') {
+                                $next_sync = (string) $status['next_sync_available_at'];
+                            } elseif (isset($stats['next_sync_available_at']) && $stats['next_sync_available_at'] !== '') {
+                                $next_sync = (string) $stats['next_sync_available_at'];
+                            }
+                            ?>
                             <p style="margin: 0; color: #646970; font-size: 14px;">
-                                Next sync available: <strong>Monthly (check Dashboard for exact date)</strong>
+                                <?php if ($next_sync !== ''): ?>
+                                    Next sync available: <strong><?php echo esc_html($next_sync); ?></strong>
+                                <?php else: ?>
+                                    <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard')); ?>" target="_blank" rel="noopener">Check your sync schedule in the Dashboard</a>
+                                <?php endif; ?>
                             </p>
                         </div>
 
@@ -2114,25 +2145,73 @@ class Queryra_Admin {
                             }
 
                             $can_search = $plugin_enabled && $has_synced && $window_open;
+
+                            // How much of the catalogue actually reached the index.
+                            // $has_synced above only answers "anything at all?", which
+                            // is why one indexed record out of a hundred thousand read
+                            // the same as a finished import: both simply "synced".
+                            // Integer maths on purpose — no float comparison decides
+                            // what colour a shop owner sees.
+                            $total_records  = isset($stats['total_records']) ? (int) $stats['total_records'] : 0;
+                            $synced_records = isset($stats['synced_records']) ? (int) $stats['synced_records'] : 0;
+
+                            $index_complete = ($total_records > 0)
+                                && (($synced_records * 100) >= ($total_records * self::INDEX_COVERAGE_GREEN_PERCENT));
+
+                            // The count is shown in every state; the colour changes
+                            // only when the gap is large. People who read numbers are
+                            // served either way — the colour exists for the ones who
+                            // do not, and they are the ones who leave without asking.
+                            $index_counts = sprintf(
+                                '%s of %s records indexed',
+                                number_format($synced_records),
+                                number_format($total_records)
+                            );
                             ?>
 
-                            <?php if ($can_search): ?>
-                                <!-- Everything OK -->
+                            <?php if ($total_records === 0): ?>
+                                <!-- A: nothing sent to Queryra yet. Not a fault and not
+                                     a warning — an unfinished setup, so it stays neutral
+                                     and points at the import button rather than the
+                                     Dashboard, where there would be nothing to act on. -->
+                                <div style="padding: 10px; background: #f0f6fc; border-left: 3px solid #72aee6; border-radius: 3px; margin: 10px 0;">
+                                    <p style="margin: 0 0 5px 0; color: #2271b1;">
+                                        <span class="dashicons dashicons-info" style="font-size: 16px; width: 16px; height: 16px;"></span>
+                                        <strong>Setup not finished</strong>
+                                    </p>
+                                    <p style="margin: 0; font-size: 13px; color: #646970;">
+                                        No content has been sent to Queryra yet, so visitors get standard WordPress search.
+                                        <a href="?page=queryra-search&tab=records">Import your content</a>
+                                    </p>
+                                </div>
+                            <?php elseif ($can_search && $index_complete): ?>
+                                <!-- D: index effectively complete. -->
                                 <div style="padding: 10px; background: #e7f5e7; border-left: 3px solid #46b450; border-radius: 3px; margin: 10px 0;">
                                     <p style="margin: 0 0 5px 0; color: #46b450;">
                                         <span class="dashicons dashicons-yes-alt" style="font-size: 16px; width: 16px; height: 16px;"></span>
-                                        <strong>Plugin Configured Correctly</strong>
+                                        <strong>AI search is active</strong>
                                     </p>
                                     <p style="margin: 0; font-size: 13px; color: #646970;">
-                                        AI search is active and ready to use
+                                        <?php echo esc_html($index_counts); ?>
                                     </p>
                                 </div>
                             <?php else: ?>
-                                <!-- Issues found -->
+                                <?php
+                                // B and C are both amber, but they are not the same
+                                // claim. With nothing indexed, AI search genuinely is
+                                // not running. With a partial index it IS running — it
+                                // just cannot see part of the catalogue. Heading them
+                                // both "Unavailable" would swap one false statement for
+                                // another, which is the defect this screen is fixing.
+                                $search_running  = $plugin_enabled && $window_open && $synced_records > 0;
+                                $amber_headline  = $search_running
+                                    ? 'Some content is missing from search'
+                                    : 'AI Search Unavailable';
+                                ?>
                                 <div style="padding: 10px; background: #fff3cd; border-left: 3px solid #f0b849; border-radius: 3px; margin: 10px 0;">
                                     <p style="margin: 0 0 8px 0; color: #f0b849;">
                                         <span class="dashicons dashicons-warning" style="font-size: 16px; width: 16px; height: 16px;"></span>
-                                        <strong>AI Search Unavailable</strong>
+                                        <strong><?php echo esc_html($amber_headline); ?></strong>
                                     </p>
 
                                     <?php if (!$plugin_enabled): ?>
@@ -2141,15 +2220,36 @@ class Queryra_Admin {
                                         </p>
                                     <?php endif; ?>
 
-                                    <?php if (!$has_synced): ?>
+                                    <?php if ($synced_records === 0): ?>
+                                        <!-- B: content reached Queryra but none of it is
+                                             indexed. The Dashboard is the right place —
+                                             the plugin cannot run a sync itself. -->
                                         <p style="margin: 0 0 5px 0; font-size: 13px; color: #646970;">
-                                            • No synced records. <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/sync')); ?>" target="_blank" rel="noopener">Sync in Dashboard</a>
+                                            • <?php echo esc_html($index_counts); ?>. Visitors get standard WordPress search until a sync runs.
+                                            <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/sync')); ?>" target="_blank" rel="noopener">Sync in Dashboard</a>
+                                        </p>
+                                    <?php elseif (!$index_complete): ?>
+                                        <!-- C: search works, but part of the catalogue is
+                                             invisible to it. Saying so is the entire point
+                                             of this card. -->
+                                        <p style="margin: 0 0 5px 0; font-size: 13px; color: #646970;">
+                                            • <?php echo esc_html($index_counts); ?> — run a sync to include the rest. The records left out cannot be found yet.
+                                            <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/sync')); ?>" target="_blank" rel="noopener">Sync in Dashboard</a>
                                         </p>
                                     <?php endif; ?>
 
                                     <?php if ($plugin_enabled && $has_synced && !$window_open): ?>
+                                        <?php
+                                        // The reason is whatever the API said. This line used to name
+                                        // the plan and count down the minutes itself, so the panel went
+                                        // on describing a rule after the rule had changed.
+                                        $paused_reason = (isset($status['message']) && $status['message'] !== '')
+                                            ? $status['message']
+                                            : 'AI search is paused on your current plan.';
+                                        ?>
                                         <p style="margin: 0 0 5px 0; font-size: 13px; color: #646970;">
-                                            • Search window closed (FREE plan). Opens in <?php echo esc_html(isset($status['minutes_until_open']) ? $status['minutes_until_open'] : '—'); ?> min
+                                            • <?php echo esc_html($paused_reason); ?>
+                                            <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing')); ?>" target="_blank" rel="noopener">See plans</a>
                                         </p>
                                     <?php endif; ?>
                                 </div>

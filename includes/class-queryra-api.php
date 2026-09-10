@@ -12,6 +12,24 @@ if (!defined('ABSPATH')) {
 class Queryra_API {
 
     /**
+     * API error codes meaning "this account's plan will not serve the request
+     * right now" — a business state, not a malfunction.
+     *
+     * Read from `errors.api_error[0].error` in the response body. The codes go
+     * here and nowhere else, because the alternative is what this list
+     * replaced: matching words in the API's prose. That coupling broke
+     * silently the moment the free tier was renamed, since the message stopped
+     * containing the phrase the plugin was looking for.
+     *
+     * INCOMPLETE: the monthly search allowance produces a refusal too
+     * ("Monthly search limit exceeded…"), but its code is not known here yet.
+     * Until it is added, that case is treated as an outage.
+     */
+    const PLAN_LIMIT_ERROR_CODES = array(
+        'FREE_PLAN_WINDOW_CLOSED',
+    );
+
+    /**
      * API Key
      */
     private $api_key;

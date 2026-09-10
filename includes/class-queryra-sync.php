@@ -612,7 +612,12 @@ class Queryra_Sync {
 
         $record_limit = isset($stats['record_limit']) ? (int) $stats['record_limit'] : 100;
         $total_records = isset($stats['total_records']) ? (int) $stats['total_records'] : 0;
-        $plan = isset($stats['plan']) ? $stats['plan'] : 'free';
+        // 'unknown', never a plan name. This value is reported onwards, and a
+        // guessed default does not stay a display quirk — it lands in the plan
+        // distribution as though the account really were on that tier, so the
+        // figures used to price the product get quietly wrong. Say nothing
+        // rather than say something plausible.
+        $plan = isset($stats['plan']) ? $stats['plan'] : 'unknown';
 
         // Count published WordPress posts
         $post_types = get_option('queryra_post_types', array('post', 'page'));

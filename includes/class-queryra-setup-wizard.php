@@ -424,8 +424,11 @@ class Queryra_Setup_Wizard {
             $custom_total += $cpt_published;
         }
 
-        // Get plan info
-        $plan = isset($stats['plan']) ? ucfirst($stats['plan']) : 'Free';
+        // Get plan info. 'Unknown' rather than a tier name: this is printed to
+        // the owner as "Your Plan: …", and a default that names a real plan
+        // tells someone on a paid account that they are on the free one the
+        // moment the stats call comes back short.
+        $plan = isset($stats['plan']) ? ucfirst($stats['plan']) : 'Unknown';
         $limit = isset($stats['record_limit']) ? $stats['record_limit'] : 100;
 
         // Calculate total content available
@@ -1332,40 +1335,29 @@ class Queryra_Setup_Wizard {
                 return;
             }
 
-            // Handle FREE_PLAN_WINDOW_CLOSED
-            if (isset($error_info['error']) && $error_info['error'] === 'FREE_PLAN_WINDOW_CLOSED') {
-                // Extract info
-                $minutes = isset($error_info['minutes_until_open']) ? $error_info['minutes_until_open'] : 0;
-                $next_time = isset($error_info['next_available_at']) ? $error_info['next_available_at'] : '';
-
-                // Build user-friendly message
-                $hours = floor($minutes / 60);
-                $mins = $minutes % 60;
-                $time_text = '';
-
-                if ($hours > 0) {
-                    $time_text = sprintf('%d hour%s %d minute%s',
-                        $hours,
-                        $hours > 1 ? 's' : '',
-                        $mins,
-                        $mins != 1 ? 's' : ''
-                    );
-                } else {
-                    $time_text = sprintf('%d minute%s', $mins, $mins != 1 ? 's' : '');
-                }
+            // A plan limit gets the API's own wording plus a route to the
+            // pricing page — nothing else. The plugin used to restate the rule
+            // here ("1 hour every 3 hours") and name the tier to move to
+            // ("STARTER"), and both aged badly: the wording described a gate
+            // that no longer matches how plans work, and STARTER became
+            // invite-only, so the reader was told to buy something they could
+            // not find. Only the backend knows the current rule, and only an
+            // unnamed link cannot point at a tier that has moved.
+            if (isset($error_info['error']) && in_array($error_info['error'], Queryra_API::PLAN_LIMIT_ERROR_CODES, true)) {
+                $api_message = (isset($error_info['message']) && $error_info['message'] !== '')
+                    ? $error_info['message']
+                    : 'AI search is not available on your plan right now.';
 
                 $friendly_message = sprintf(
-                    '<strong>FREE Plan Search Window Closed</strong><br><br>' .
-                    'Your FREE plan allows AI search for <strong>1 hour every 3 hours</strong>.<br><br>' .
-                    '⏰ Next search window opens in: <strong>%s</strong> (at %s UTC)<br><br>' .
-                    '💡 Want full-time AI search without the daily window? <a href="' . esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing')) . '" target="_blank" style="color: #2271b1; font-weight: 600;">Upgrade to STARTER plan</a>',
-                    $time_text,
-                    $next_time
+                    '%s<br><br><a href="%s" target="_blank" style="color: #2271b1; font-weight: 600;">See plans</a>',
+                    esc_html($api_message),
+                    esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing'))
                 );
 
-                // is_html: this message is plugin-authored markup (upgrade
-                // link); wizard.js renders it as HTML only when flagged —
-                // every other error message gets escaped client-side.
+                // is_html: the markup here is ours (the link only); wizard.js
+                // renders it as HTML just for flagged messages, and every other
+                // error is escaped client-side. The API's text is escaped above
+                // before it reaches the markup.
                 wp_send_json_error(array('message' => $friendly_message, 'is_html' => true));
                 return;
             }

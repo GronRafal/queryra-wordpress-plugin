@@ -218,7 +218,14 @@ class Queryra_Deactivation_Survey {
                         'missing_features' => array('Missing features I need', 'What was missing?'),
                         // First willingness-to-pay signal we collect anywhere.
                         'too_expensive'    => array('Too expensive', 'What price would make sense for your store?'),
-                        'trial_limits'     => array('The trial limits were too small for my store', 'Which limit did you hit first? (records, searches...)'),
+                        // The key says "trial" because that is what the free tier
+                        // was when this reason was added. It is deliberately NOT
+                        // renamed: the key is what telemetry groups on, and every
+                        // answer collected since launch is filed under it. Renaming
+                        // would split one reason into two series and quietly break
+                        // the only data we have about why people leave. The label
+                        // is what people read, so only the label follows the plan.
+                        'trial_limits'     => array('The plan limits were too small for my store', 'Which limit did you hit first? (records, searches...)'),
                         'dont_need'        => array('I don\'t need it anymore', 'Tell us more (optional)'),
                         'other'            => array('Other', 'Tell us more (optional)'),
                     );
