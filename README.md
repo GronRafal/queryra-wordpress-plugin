@@ -1,21 +1,21 @@
 # Queryra - AI Search for WordPress & WooCommerce
 
-[![WordPress Plugin](https://img.shields.io/badge/WordPress-5.8%2B-blue.svg)](https://wordpress.org/plugins/queryra-ai-search/)
-[![Rating](https://img.shields.io/badge/Rating-★★★★★%205%2F5-yellow.svg)](https://wordpress.org/plugins/queryra-ai-search/#reviews)
-[![Active Installs](https://img.shields.io/badge/WordPress.org-Live-brightgreen.svg)](https://wordpress.org/plugins/queryra-ai-search/)
+[![Rating](https://img.shields.io/wordpress/plugin/r/queryra-ai-search)](https://wordpress.org/plugins/queryra-ai-search/#reviews)
+[![Tested up to](https://img.shields.io/wordpress/plugin/tested/queryra-ai-search)](https://wordpress.org/plugins/queryra-ai-search/)
+[![Active installs](https://img.shields.io/wordpress/plugin/installs/queryra-ai-search)](https://wordpress.org/plugins/queryra-ai-search/)
 [![License](https://img.shields.io/badge/License-GPL%20v2-green.svg)](LICENSE)
 
 **Your customer types "present for my girlfriend". Your store returns: 0 results.**
 
-You sell gift boxes, perfumes, skincare sets — exactly what she'd love. But WooCommerce search can't connect "present for girlfriend" to "Gift Box".
+WooCommerce search matches words. Your shopper described what they wanted in their own words, and those words appear nowhere in your product titles — so keyword search **structurally cannot** find the gift box you are selling. No amount of tuning fixes that; it is the wrong instrument.
 
-Your customer leaves. Sale lost. This happens every day.
+Semantic search is a different class of tool, not a faster version of the same one: a query is matched by meaning, not by string.
 
-**Queryra is different.** It understands the full intent behind queries — not just meaning, but price filters, brand exclusions, and sorting preferences. And it only knows YOUR store. When someone searches "present for my girlfriend", Queryra finds YOUR gift boxes, perfume sets, and skincare bundles.
+Free forever. No OpenAI key. No credit card.
 
-👉 **[Live WooCommerce AI Search Demo](https://woo.queryra.com)** — over 200 products across 10 brands. Search naturally and see the difference.
+👉 **[See Queryra running →](https://queryra.com/showcase)** — technology demos on WordPress and WooCommerce, plus real customer stores using it in production. No signup. Your store could be on this page.
 
-[Start Free Trial](https://queryra.com/signup) · [AI Search Documentation](https://queryra.com/docs) · [FAQ](https://queryra.com/faq) · [Pricing](https://queryra.com/pricing) · [Blog](https://queryra.com/blog)
+[Documentation](https://queryra.com/docs) · [FAQ](https://queryra.com/faq) · [Pricing](https://queryra.com/pricing) · [Blog](https://queryra.com/blog)
 
 ## The Problem With WordPress Search
 
@@ -29,12 +29,12 @@ Real searches that return 0 results in most stores:
 * "before wedding skincare" → Bridal kits, radiance creams, ritual sets
 * "postpartum hair loss" → Hair rescue sets, growth serums
 
-**Queryra understands these searches and finds the right products.** [Try it live →](https://woo.queryra.com)
+**Queryra understands these searches and finds the right products.** [See it running on demos and live customer stores →](https://queryra.com/showcase)
 
 ## Why Queryra vs Other Search Plugins?
 
 **Indexed on YOUR Store**
-Generic AI plugins use the same model for everyone. Queryra learns from YOUR products, YOUR descriptions, YOUR categories — your content, not generic global data.
+Generic AI plugins use the same model for everyone. Queryra indexes YOUR products, YOUR descriptions, YOUR categories — your content, not generic global data.
 
 **No ChatGPT Key Required**
 Other plugins require you to create an OpenAI account and manage API keys. Queryra includes everything – one API key, no extra accounts.
@@ -44,6 +44,13 @@ Built specifically for WordPress and WooCommerce. Auto-syncs on publish, support
 
 **Intent-Aware Search**
 Most AI plugins only match meaning. Queryra adds a second layer: a query like "wireless headphones under $80, not Beats" applies the price filter AND excludes the brand. Vector-only plugins ignore both constraints. [Why vector search alone isn't enough for WooCommerce product search →](https://queryra.com/blog/beyond-vector-search-woocommerce)
+
+## Why Semantic Search
+
+Keyword search matches strings, not meaning — that is a limitation of the method itself, not a fault in any particular implementation. Semantic search is a different class of tool, and today it is the best kind of search you can put on a website: it matches what the visitor meant. Queryra is the first result in that category in the WordPress plugin directory.
+
+- [#1 for "semantic search" in the WordPress plugin directory](https://wordpress.org/plugins/search/semantic+search/) — September 2026
+- [Independent video review — 4.8/5](https://www.youtube.com/watch?v=G3_euIYEZyA&t=968)
 
 ## Built for WooCommerce
 
@@ -57,7 +64,7 @@ Most AI plugins only match meaning. Queryra adds a second layer: a query like "w
 
 ## Well-Suited for Any WooCommerce Store
 
-* **Beauty & Skincare** – "my skin looks tired" finds night creams and recovery oils — [see it live →](https://woo.queryra.com)
+* **Beauty & Skincare** – "my skin looks tired" finds night creams and recovery oils — [see it running →](https://queryra.com/showcase)
 * **Fashion** – Find items by style, occasion, or color family
 * **Electronics** – Search by features, not just model numbers
 * **Home & Garden** – "cozy living room" finds rugs, lamps, pillows
@@ -68,7 +75,7 @@ Most AI plugins only match meaning. Queryra adds a second layer: a query like "w
 
 Queryra also works with regular WordPress content — posts, pages, and custom post types. Well-suited for knowledge bases, blogs, and FAQ sections.
 
-👉 **[Try it live on a WooCommerce store →](https://woo.queryra.com)** — search "present for my girlfriend" or "my skin looks tired" and see the difference.
+👉 **[See it running →](https://queryra.com/showcase)** — technology demos on WordPress and WooCommerce, plus real customer stores in production. Search "present for my girlfriend" or "my skin looks tired" and see the difference. Your store could be on this page.
 
 ## Features
 
@@ -86,7 +93,7 @@ Queryra also works with regular WordPress content — posts, pages, and custom p
 ### Developer Features
 - 🔐 **Secure** - WordPress nonces, HTTPS, input sanitization
 - 📊 **Admin Dashboard** - Monitor sync status and statistics
-- 🛠️ **Hooks & Filters** - Extend functionality (coming soon)
+- 🛠️ **Hooks & Filters** - `queryra_result_ids` (narrow results in PHP before they reach WordPress), `queryra_indexable_taxonomies`, `queryra_indexable_meta_content`, `queryra_validate_api_key`
 - ⚡ **Lightweight** - No bloat, follows WordPress coding standards
 - 🔌 **REST API Ready** - Full API for headless WordPress
 
@@ -125,7 +132,7 @@ cd /wp-content/plugins/
 
 ### 2. Get API Key
 
-[Start your free trial →](https://queryra.com/signup) → Copy API key from dashboard
+[Create a free account →](https://queryra.com/signup) → Copy API key from dashboard
 
 ### 3. Configure Plugin
 
@@ -157,26 +164,26 @@ Your search is now powered by AI indexed on your content. [WooCommerce Search Pl
 | HTTPS | Recommended |
 
 **Tested with:**
-- WordPress 7.0, 6.9, 6.7.2, 6.6, 6.5
+- WordPress 7.1, 7.0, 6.9, 6.7.2, 6.6, 6.5
 - PHP 8.2, 8.1, 8.0, 7.4
 - Popular themes: Twenty Twenty-Four, Astra, Kadence, GeneratePress
 
 ## Pricing
 
-Free trial available. No credit card required. No ChatGPT API key costs. No hidden fees.
+Free forever on the Community plan — it does not expire. No credit card required. No ChatGPT API key costs. No hidden fees.
 
-[See pricing & plans →](https://queryra.com/pricing) · [Join Genesis Club →](https://queryra.com/signup) · [Partner Program →](https://queryra.com/blog/partner-program-pro-for-free)
+[See pricing & plans →](https://queryra.com/pricing) · [Partner Program →](https://queryra.com/blog/partner-program-pro-for-free)
 
 ## FAQ
 
 ### Can I see a live demo before installing?
-Yes! Try our **[WooCommerce demo](https://woo.queryra.com)** with 200+ products across 10 brands. Our [blog](https://queryra.com/blog) and [FAQ page](https://queryra.com/faq) are also powered by Queryra.
+Yes! The **[showcase](https://queryra.com/showcase)** has technology demos on WordPress and WooCommerce — one with 220+ products across 10 brands — alongside real customer stores running Queryra in production. Our [blog](https://queryra.com/blog) and [FAQ page](https://queryra.com/faq) are also powered by Queryra.
 
 ### How much does it cost?
-Free trial available — no credit card required. [See current pricing and plans →](https://queryra.com/pricing)
+The Community plan is free forever and does not expire — no credit card required. [See current pricing and plans →](https://queryra.com/pricing)
 
 ### How is this different from ChatGPT search plugins?
-Queryra trains a custom model on YOUR content. No OpenAI account needed. Plus, Queryra understands price filters, brand exclusions, and sorting in natural language — not just semantic meaning. [Why vector search alone isn't enough for WooCommerce product search →](https://queryra.com/blog/beyond-vector-search-woocommerce)
+Queryra indexes YOUR content, and no OpenAI account is needed. It also reads constraints written into the query in plain language — a price range, a brand to leave out — not only meaning. [Why vector search alone isn't enough for WooCommerce product search →](https://queryra.com/blog/beyond-vector-search-woocommerce)
 
 ### How is Queryra different from enterprise search platforms?
 Enterprise search platforms are powerful but typically aimed at developers and require integration work. Queryra is built specifically for WordPress and WooCommerce — install via WordPress admin, connect with an API key, and you're ready. [See pricing →](https://queryra.com/pricing)
@@ -185,10 +192,10 @@ Enterprise search platforms are powerful but typically aimed at developers and r
 Yes! Works with any WordPress theme. Hooks into standard WordPress search functionality.
 
 ### Will it slow down my site?
-No. Search queries are processed by Queryra's servers in milliseconds. No impact on your WordPress hosting.
+No. Search runs on Queryra's servers, not on your hosting, so the work never lands on the machine serving your shop. Results are cached, so a repeated search costs nothing at all.
 
-### What happens after the free trial?
-You can upgrade to a paid plan, or join our [Partner Program](https://queryra.com/blog/partner-program-pro-for-free) to earn a free Pro account by writing reviews or sharing Queryra. [See pricing →](https://queryra.com/pricing)
+### What if I outgrow the free plan?
+The Community plan does not expire, so there is nothing to run out of by waiting. If your catalogue or traffic grows past its limits, you can move to a paid plan, or apply to the [Partner Program](https://queryra.com/blog/partner-program-pro-for-free), which is open to qualifying sites that display a footer credit. [See pricing →](https://queryra.com/pricing)
 
 ### What happens to my data if I deactivate the plugin?
 Search returns to WordPress default. Your data stays in Queryra until you delete it from the [dashboard](https://queryra.com/dashboard).
@@ -205,7 +212,7 @@ The roadmap is actively being shaped by user feedback:
 - Search widget for Gutenberg
 - REST API expansion
 
-Your input matters! [Contact us](mailto:support@queryra.com) or [open a discussion](https://github.com/GronRafal/queryra-wordpress-plugin/issues) to share your ideas.
+Your input matters! [Contact us](mailto:support@queryra.com) or [open an issue](https://github.com/GronRafal/queryra-wordpress-plugin/issues) to share your ideas.
 
 ## Support
 
@@ -213,8 +220,8 @@ Your input matters! [Contact us](mailto:support@queryra.com) or [open a discussi
 * [AI Search Documentation](https://queryra.com/docs) — All documentation
 * [FAQ](https://queryra.com/faq) — Common questions answered
 * **Email:** support@queryra.com
-* [GitHub Issues](https://github.com/GronRafal/queryra-wordpress-plugin/issues) — Bug reports
-* [GitHub Discussions](https://github.com/GronRafal/queryra-wordpress-plugin/issues) — Ask questions, share tips
+* [GitHub Issues](https://github.com/GronRafal/queryra-wordpress-plugin/issues) — Bug reports, questions and ideas
+* [WordPress.org support forum](https://wordpress.org/support/plugin/queryra-ai-search/) — Help from us and other users
 
 ## Contributing
 
@@ -222,7 +229,7 @@ We welcome contributions!
 
 **Report Bugs** — [Open an issue](https://github.com/GronRafal/queryra-wordpress-plugin/issues) with WordPress version, PHP version, steps to reproduce, and expected vs actual behavior.
 
-**Suggest Features** — [Email us](mailto:support@queryra.com) or [open a discussion](https://github.com/GronRafal/queryra-wordpress-plugin/issues).
+**Suggest Features** — [Email us](mailto:support@queryra.com) or [open an issue](https://github.com/GronRafal/queryra-wordpress-plugin/issues).
 
 **Submit Code:**
 1. Fork the repo
@@ -244,6 +251,36 @@ phpcs --standard=WordPress
 ```
 
 ## Changelog
+
+### 1.5.6 (2026-09-17)
+**Abilities API fix, agent-facing description, hardening**
+- Fixed (important): the `queryra/semantic-search` ability was never registered with the WordPress Abilities API, on any version, so AI agents and MCP clients could not discover it. Its category used a slug WordPress rejects, and both refusals were reported through a debug-only notice, so the feature looked absent rather than broken. The ability name is unchanged, so anything written against `queryra/semantic-search` works as published. Reported by Enkhbat.
+- Changed: the description an AI agent reads for that ability now says when to use Queryra and when the built-in WordPress search is the better choice, and states that only indexed content is searchable — so an agent reports what it could not find instead of concluding the content does not exist.
+- Security: outbound API requests now use WordPress's validated HTTP functions (hardening).
+- Privacy: diagnostic error reports no longer include host names, IP addresses or port numbers.
+
+### 1.5.5 (2026-08-19)
+**Retry backoff and a longer search timeout**
+- Fixed: a site that used up its monthly search allowance was treated as a service outage and retried once a minute for the rest of the billing period. Search itself kept working — WordPress search takes over whenever the AI service cannot answer — but the site made tens of thousands of pointless requests a month. The pause between retries now grows with each failure (one minute, five, thirty, then six hours) and resets as soon as a request succeeds.
+- Changed: the search request now waits up to 8 seconds instead of 5, so slower ranking models are not cut off mid-answer and dropped to keyword search. Only the first search for a phrase waits; results are cached after that.
+
+### 1.5.4 (2026-08-11)
+**Documentation links in Settings**
+- New: the filters reference on the Support tab links to the full guide with worked examples.
+- New: a site running courses or memberships sees a note explaining why its lessons cannot be narrowed to a single course yet, with a link to the fix. It appears only where it applies and disappears once course tagging is in place. Shops and blogs never see it.
+- Changed: declared compatible with WordPress 7.1.
+
+### 1.5.3 (2026-08-05)
+**Structured-data credit opt-in, filters reference**
+- Changed: the "Powered by Queryra" reference in your site's structured data is now opt-in and off by default, per WordPress.org plugin guideline 10. The structured data describing your search stays; only the outbound link is removed unless you enable it under Settings → AI Discoverability.
+- New: a filters reference in the plugin settings lists the filter parameters that work on your site, with ready-to-copy examples built from your own taxonomies and terms.
+- Fixed: the filter syntax described in 1.5.2 was wrong. Values are the term NAME, not the slug. Written the wrong way a filter was silently ignored and every result came back, so it looked like it worked.
+- Fixed: the setup wizard now counts every content type in its site summary, and content types with nothing published are selectable instead of ticked and locked.
+
+### 1.5.2 (2026-07-22)
+**Developer search filters**
+- New: scope filters via URL — a search request may carry `filter_<dimension>=<value>` parameters (for example `/?s=shoes&filter_category=boots`), applied before ranking so the returned set is already narrowed. Nothing changes for searches without them.
+- New: `queryra_result_ids` filter, applied to the ranked post IDs before they reach WordPress. Lets a site narrow results by rules only it can know — membership access, B2B groups. If a callback removes every result the search returns nothing, rather than falling back to the whole site. Filter name suggested by @jonnwalker on the WordPress.org support forum.
 
 ### 1.5.1 (2026-07-21)
 **Setup survey, deactivation feedback rework, cache fix**
@@ -454,9 +491,9 @@ GPL v2 or later - see [LICENSE](LICENSE) file for details
 ## Links
 
 - [WordPress.org Plugin Page](https://wordpress.org/plugins/queryra-ai-search/)
-- [WooCommerce AI Search Live Demo](https://woo.queryra.com)
+- [Showcase — demos and live customer stores](https://queryra.com/showcase)
 - [AI Product Search Plugin](https://queryra.com)
-- [Start Free Trial](https://queryra.com/signup)
+- [Start free](https://queryra.com/signup)
 - [Pricing](https://queryra.com/pricing)
 - [AI Search Documentation](https://queryra.com/docs)
 - [WooCommerce Product Search Setup](https://queryra.com/docs/wordpress-integration)

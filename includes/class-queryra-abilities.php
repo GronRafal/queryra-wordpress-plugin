@@ -21,7 +21,18 @@ class Queryra_Abilities {
 
     /** Ability identifier exposed to WP 7.0 AI agents. */
     const ABILITY_NAME  = 'queryra/semantic-search';
-    const CATEGORY_SLUG = 'queryra/search';
+
+    /**
+     * Category slug. Dashes only — a slash here is silently fatal.
+     *
+     * Abilities are namespaced with a slash, categories are not: core validates
+     * the category slug as "lowercase alphanumeric characters and dashes" and
+     * refuses anything else, then refuses every ability pointing at the missing
+     * category. Both refusals arrive as _doing_it_wrong(), which says nothing
+     * unless WP_DEBUG is on, so this read as "the ability silently never
+     * registers". Do not make this match ABILITY_NAME for symmetry.
+     */
+    const CATEGORY_SLUG = 'queryra-search';
 
     /**
      * API client, lazily instantiated on first execute.
@@ -35,8 +46,31 @@ class Queryra_Abilities {
     }
 
     /**
-     * Register the `queryra/search` category so abilities group cleanly
-     * in WP 7.0 admin and any client-side listing UIs.
+     * Surface a refused registration somewhere a human will see it.
+     *
+     * Core reports both refusals through _doing_it_wrong(), which prints
+     * nothing unless WP_DEBUG is on — which is how this integration stayed
+     * dead for half a year while merely looking absent. The return value is
+     * the only signal a production site gets, so it goes where every other
+     * plugin failure goes: the local issue log and telemetry.
+     *
+     * @param string $what Which registration was refused.
+     */
+    private static function report_refusal($what) {
+        if (!class_exists('Queryra_Analytics')) {
+            return;
+        }
+        Queryra_Analytics::report_error(array(
+            'category' => 'abilities',
+            'source'   => 'wordpress',
+            'code'     => 'ability_registration_refused',
+            'error'    => 'WordPress refused to register ' . $what,
+        ));
+    }
+
+    /**
+     * Register the ability category so abilities group cleanly in the
+     * WordPress admin and any client-side listing UIs.
      */
     public function register_category() {
         // The Abilities API ships in WordPress 6.9+. We support 5.8+, so the
@@ -46,10 +80,13 @@ class Queryra_Abilities {
         // already-guarded, progressive-enhancement call as incompatible.
         $register_category = 'wp_register_ability_category';
         if (function_exists($register_category)) {
-            $register_category(self::CATEGORY_SLUG, array(
+            $registered = $register_category(self::CATEGORY_SLUG, array(
                 'label'       => __('Queryra Search', 'queryra-ai-search'),
                 'description' => __('AI semantic search abilities provided by Queryra.', 'queryra-ai-search'),
             ));
+            if ($registered === null) {
+                self::report_refusal('ability category "' . self::CATEGORY_SLUG . '"');
+            }
         }
     }
 
@@ -62,7 +99,14 @@ class Queryra_Abilities {
     public function register_ability() {
         $ability_args = array(
             'label'               => __('Semantic Product & Content Search', 'queryra-ai-search'),
-            'description'         => __( 'Search WordPress posts, pages, custom post types, and WooCommerce products using natural language. Returns relevance-ranked results based on semantic meaning, not keyword matching. Understands intent, price filters, and brand exclusions.', 'queryra-ai-search' ),
+            // Written for the model that reads it, not as documentation. It has
+            // to answer one question the registry cannot: why call this instead
+            // of the site's own search, which sits beside it in the same list.
+            // So it states the condition for choosing it, the condition for not
+            // choosing it, and the limit of what it knows — an agent that tells
+            // a shopper "there is no such product" on the strength of an empty
+            // result is worse than one that says it could not find it.
+            'description'         => __( 'Search this site by meaning rather than by words. Use this instead of the built-in WordPress search whenever the user\'s wording may not appear in the content itself — a description of what something does, a use case, a synonym, a misspelling, or a question asked in a different language from the site. Results are ranked by how well they answer the query, not by keyword overlap; natural-language constraints inside the query, such as a price range or a brand, are applied automatically. Only content indexed with Queryra is searchable — if an expected result is missing, say so rather than telling the user it does not exist. For an exact lookup by title, the built-in WordPress search is the better tool.', 'queryra-ai-search' ),
             'category'            => self::CATEGORY_SLUG,
             'input_schema'        => array(
                 'type'       => 'object',
@@ -131,7 +175,10 @@ class Queryra_Abilities {
         // supported without tripping static WP-version compatibility scanners.
         $register_ability = 'wp_register_ability';
         if (function_exists($register_ability)) {
-            $register_ability(self::ABILITY_NAME, $ability_args);
+            $registered = $register_ability(self::ABILITY_NAME, $ability_args);
+            if ($registered === null) {
+                self::report_refusal('ability "' . self::ABILITY_NAME . '"');
+            }
         }
     }
 

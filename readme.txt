@@ -8,7 +8,7 @@ Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Replaces WooCommerce search with AI semantic search. Understands customer intent — finds products even with natural language queries.
+Replaces WooCommerce search with AI semantic search. Finds products even with natural language queries. No OpenAI key needed. Free forever.
 
 == Description ==
 
@@ -23,8 +23,9 @@ WooCommerce search can't connect "present for girlfriend" to "Gift Box".
 
 Your customer leaves. Sale lost. This happens every day.
 
-👉 **[Try AI Search live → WooCommerce demo store](https://woo.queryra.com)** —
-220+ products across 10 brands. Search naturally and see the difference.
+👉 **[See Queryra running →](https://queryra.com/showcase?utm_source=b9f1ce71)** — technology demos
+on WordPress and WooCommerce, plus real customer stores using it in production.
+One demo carries 220+ products across 10 brands. Your store could be on this page.
 
 = What is AI Search for WooCommerce? =
 
@@ -44,6 +45,17 @@ Oxygen Builder, Breakdance, Meta Box, TranslatePress, Weglot, MemberPress, B2BKi
 ✅ "my skin looks tired" → Night creams, recovery oils, eye patches
 ✅ "gift for mom who loves candles" → Scented candles, home fragrance sets
 ✅ "looking older than my age" → Anti-aging serums, firming creams
+
+= Why Semantic Search =
+
+WordPress and WooCommerce search match keywords, not meaning — that is how
+keyword search works, and no amount of configuration changes it. Semantic search
+is a different class of tool, and today it is the best kind of search for a
+website: it matches what the visitor meant. Queryra is the first result in that
+category in the WordPress plugin directory.
+
+* [#1 for "semantic search" in the WordPress plugin directory](https://wordpress.org/plugins/search/semantic+search/) — September 2026
+* [Independent video review — 4.8/5](https://www.youtube.com/watch?v=G3_euIYEZyA&t=968)
 
 = Beyond Semantic Search =
 
@@ -213,7 +225,7 @@ queries.
 **No OpenAI Account Required** — Queryra includes its own search backend, so
 you don't need to create a separate OpenAI account or manage external API keys.
 
-**Indexed on YOUR WooCommerce Store** — Queryra learns from YOUR products,
+**Indexed on YOUR WooCommerce Store** — Queryra indexes YOUR products,
 descriptions, and categories — not generic global data.
 
 **Intent-Aware AI Search** — Most semantic search plugins only match meaning.
@@ -343,7 +355,7 @@ Cross-language search. A shopper types in one language and finds products descri
 This is not the same as supporting many languages. A search can index English, French and German perfectly well and still refuse to let a French query reach a German product. Queryra does not work that way: meaning is matched across languages, not within one.
 
 = Will AI Search slow down my WooCommerce store? =
-No. AI Search processes queries via an optimized API. Products are indexed in the background. Search results typically return in under a second — competitive with keyword search for most stores.
+No. Search runs on Queryra's servers, not on your hosting, so the work never lands on the machine serving your shop. Indexing happens in the background, and results are cached — a repeated search costs nothing at all.
 
 = How do I set up WooCommerce product search? =
 Install and activate the plugin, follow the Setup Wizard, get a free API key at queryra.com/signup, and run a one-click product import. AI Search is ready in under 5 minutes. No coding required.
@@ -385,17 +397,16 @@ Categories, tags, and the WooCommerce brand taxonomy continue to work as before.
 
 == Changelog ==
 
-= 1.5.5 =
-* Fixed: a site that used up its monthly search allowance was treated as a service outage and retried once a minute for the rest of the billing period. Searching itself kept working — WordPress search takes over whenever the AI service cannot answer — but the site made tens of thousands of pointless requests a month. The pause between retries now grows with each failure (one minute, five, thirty, then six hours) and resets as soon as a request succeeds.
-* Changed: the search request now waits up to 8 seconds instead of 5, so slower ranking models are not cut off mid-answer and dropped to keyword search. Only the first search for a phrase waits; results are cached after that.
-
+= 1.5.6 =
+* Fixed: Queryra's `queryra/semantic-search` ability was never registered with the WordPress Abilities API, so AI agents and MCP clients could not discover it. The category it belonged to used a slug WordPress rejects, and WordPress reported both refusals through a debug-only notice, so the feature looked absent rather than broken. It now registers as documented. The ability name is unchanged, so anything written against `queryra/semantic-search` works as published. Thanks to Enkhbat for the report and for the environment details that made it reproducible.
+* Changed: the description AI agents read for that ability now explains when to use Queryra and when the built-in WordPress search is the better choice, and states that only indexed content is searchable — so an agent reports what it could not find instead of concluding the content does not exist.
 
 For the full changelog history, see changelog.txt.
 
 == Upgrade Notice ==
 
-= 1.5.5 =
-Fixes needless retrying when a site's monthly search allowance runs out, and gives the search service more time to answer before falling back to keyword search. No change to how search behaves on your site.
+= 1.5.6 =
+Fixes the WordPress Abilities API integration: Queryra's semantic-search ability now registers and is discoverable by AI agents and MCP clients. No change to how search works on your site.
 
 == Privacy ==
 
@@ -496,7 +507,7 @@ reporters in the changelog.
 
 = Links =
 
-* [WooCommerce AI Search Live Demo](https://woo.queryra.com)
+* [Showcase — demos and live customer stores](https://queryra.com/showcase?utm_source=b9f1ce71)
 * [Partner Program](https://queryra.com/blog/partner-program-pro-for-free?utm_source=b9f1ce71)
 * [WooCommerce Search & AI Product Discovery Blog](https://queryra.com/blog?utm_source=b9f1ce71)
 * [GitHub](https://github.com/GronRafal/queryra-wordpress-plugin)

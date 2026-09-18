@@ -342,7 +342,11 @@ class Queryra_Search_Integration {
                     if (!empty($error_info)) {
                         $updated_status = array(
                             'available' => false,
-                            'plan' => 'free',
+                            // Nothing reads this key today. It says 'unknown'
+                            // anyway, because a stored plan name that was never
+                            // true is exactly the sort of thing someone reads in
+                            // six months and believes.
+                            'plan' => 'unknown',
                             'minutes_left' => 0,
                             'message' => isset($error_info['message']) ? $error_info['message'] : 'Search window closed',
                             'next_available_at' => isset($error_info['next_available_at']) ? $error_info['next_available_at'] : null,

@@ -1,5 +1,31 @@
 *** Queryra – AI Semantic Search Changelog ***
 
+2026-09-17 - version 1.5.6
+* Fixed (important): the `queryra/semantic-search` ability was never registered
+  with the WordPress Abilities API, on any version. Its category was declared as
+  "queryra/search", and WordPress requires a category slug to be lowercase
+  letters, numbers and dashes only — so the category was refused, and with it
+  every ability assigned to it. WordPress reported both refusals through
+  _doing_it_wrong(), which stays silent unless WP_DEBUG is enabled, so the
+  feature appeared to do nothing at all rather than to fail. The category is now
+  "queryra-search" and the ability registers as documented; the ability name
+  itself is unchanged, so anything written against `queryra/semantic-search`
+  works as published. Reported by Enkhbat, who found it while connecting
+  Queryra to an MCP client through the Abilities API and supplied the
+  environment detail that made it reproducible in minutes.
+* Changed: the description an AI agent reads for that ability now says when to
+  use Queryra and when not to, rather than listing features. It sits in the
+  registry next to the site's own search with nothing to tell the two apart, so
+  it now names the case it is for — wording that does not appear in the content,
+  a synonym, a misspelling, a question asked in another language — and says
+  plainly that only indexed content is searchable, so an agent reports a result
+  it could not find rather than declaring the thing does not exist. The claim
+  about excluding brands, which nothing measured supports, is gone.
+* Security: outbound API requests now use WordPress's validated HTTP
+  functions (hardening).
+* Privacy: diagnostic error reports no longer include host names,
+  IP addresses or port numbers.
+
 2026-08-19 - version 1.5.5
 * Fixed: a site that used up its monthly search allowance was treated as
   though the search service had gone down. Because an outage is expected to

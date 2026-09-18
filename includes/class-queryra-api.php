@@ -201,8 +201,12 @@ class Queryra_API {
             $args['body'] = json_encode($body);
         }
 
-        // Make request
-        $response = wp_remote_request($url, $args);
+        // The safe_ variant, deliberately: it sets reject_unsafe_urls, so
+        // WordPress validates the destination on the first request and again on
+        // every redirect hop. The base address is not a constant, so this call
+        // cannot assume where it is going. The plain variant validates nothing,
+        // at any hop. Keep this as safe_remote_request.
+        $response = wp_safe_remote_request($url, $args);
 
         // Check for errors
         if (is_wp_error($response)) {

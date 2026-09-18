@@ -84,7 +84,10 @@ class Queryra_Analytics {
         }
 
         // Send non-blocking request
-        wp_remote_post(self::API_ENDPOINT, array(
+        // safe_ variant for consistency with the API client. The endpoint here
+        // is a class constant, so there is nothing to redirect it — this costs
+        // nothing and removes the need to check twice which call is which.
+        wp_safe_remote_post(self::API_ENDPOINT, array(
             'body'     => wp_json_encode($payload),
             'headers'  => array('Content-Type' => 'application/json'),
             'timeout'  => 5,
@@ -110,8 +113,68 @@ class Queryra_Analytics {
      *                    context/stage, code/http_status, error/error_text/reason.
      */
     public static function report_error($meta) {
+        $meta = self::redact_error_text($meta);
+
         self::track('error_reported', $meta);
         self::remember_error($meta);
+    }
+
+    /**
+     * Take machine identity out of an error message before it travels.
+     *
+     * A failed request names the machine it could not reach — the host asked
+     * for, the address it resolved to, the port refused. On a real site that
+     * text is the owner's internal network: container addresses, private
+     * ranges, the hostname of their database. It was leaving verbatim for our
+     * analytics endpoint and being printed back in Recent issues, and an
+     * ordinary DNS hiccup was enough to send it. Nobody agreed to share that.
+     *
+     * Both the outbound event and the local log pass through here, because
+     * both read the same $meta.
+     *
+     * @param array $meta Error metadata as handed to report_error().
+     * @return array
+     */
+    private static function redact_error_text($meta) {
+        if (!is_array($meta)) {
+            return $meta;
+        }
+
+        // The same three keys remember_error() reads a message out of.
+        foreach (array('error', 'error_text', 'reason') as $key) {
+            if (empty($meta[$key]) || !is_string($meta[$key])) {
+                continue;
+            }
+            $meta[$key] = self::redact_identifiers($meta[$key]);
+        }
+
+        return $meta;
+    }
+
+    /**
+     * @param string $text
+     * @return string
+     */
+    private static function redact_identifiers($text) {
+        // A transport failure keeps its number and nothing else. The number is
+        // a documented, stable code — 6 is "host not resolved", 7 is
+        // "connection refused", 28 is "timed out" — so it carries the entire
+        // diagnosis by itself, and every other word in the sentence is a
+        // detail about somebody else's network.
+        if (preg_match('/\bcURL error (\d+)/i', $text, $matches)) {
+            return 'cURL error ' . $matches[1];
+        }
+
+        // Anything else keeps its sentence, minus whatever names a machine.
+        // Paths are treated as identifying too: a directory layout describes
+        // the host as surely as its address does.
+        $text = preg_replace('/\b\d{1,3}(?:\.\d{1,3}){3}\b/', '[ip]', $text);
+        $text = preg_replace('/\b(?:[0-9a-f]{1,4}:){2,}(?::|[0-9a-f]{1,4})\b/i', '[ip]', $text);
+        $text = preg_replace('/(resolve host:\s*)\S+/i', '$1[host]', $text);
+        $text = preg_replace('/\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b/i', '[host]', $text);
+        $text = preg_replace('/\bport\s+\d+/i', 'port [n]', $text);
+
+        return $text;
     }
 
     /**
