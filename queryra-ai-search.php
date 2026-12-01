@@ -1,6 +1,6 @@
 <?php
 /**
- * Plugin Name: AI Search for WooCommerce – Semantic Search
+ * Plugin Name: Queryra AI Search for WooCommerce – Semantic Search
  * Plugin URI: https://queryra.com
  * Description: AI-powered semantic search for your WordPress content. Automatically sends posts, pages, and custom post types to Queryra.
  * Version: 1.5.6
@@ -35,6 +35,9 @@ require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-deactivation-survey.ph
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-analytics.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-llms.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-postmeta.php';
+require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-dashboard-widget.php';
+require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-notices.php';
+require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-live-search.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/integrations/class-queryra-integration-loader.php';
 
 // WordPress 7.0+ optional integrations.
@@ -116,6 +119,34 @@ class Queryra_Search {
         add_action('add_option_queryra_api_key',    array($this, 'verify_api_key_after_add'), 10, 2);
         add_action('admin_notices',                 array($this, 'maybe_render_api_key_notice'));
 
+        // Result of the one-off index cleanup, reported once on Queryra's own
+        // screens. One screen check, not two — a second, differently-worded
+        // check of the same screen is how the deactivation survey ended up
+        // loading its script where its modal never rendered.
+        add_action('admin_notices', array($this, 'maybe_render_index_cleanup_notice'));
+        add_action('admin_init',    array($this, 'maybe_dismiss_index_cleanup_notice'));
+
+        // Standing state after the owner clears the key: AI search is off
+        // until a new one is entered, and that is worth saying out loud.
+        add_action('admin_notices', array($this, 'maybe_render_key_cleared_notice'));
+        add_action('admin_init',    array($this, 'maybe_dismiss_key_cleared_notice'));
+
+        // Server-sent notices (point 36). The channel exists for conditions the plugin
+        // cannot work out locally — an account suspended, a key revoked on our side, an
+        // index wedged in our own pipeline — because those reach the owner nowhere today.
+        // Hooked here rather than in init(), since init() itself hangs off plugins_loaded.
+        add_action('admin_notices', array('Queryra_Notices', 'render_server_notices'));
+        add_action('admin_init',    array('Queryra_Notices', 'handle_notice_action'));
+
+        // "Indexed, and switched off." Promoted out of the dashboard widget on
+        // Rafał's decision of 30 Nov: it is the one state in the set where the shop
+        // is fully set up and still not searching, so it must reach an owner who
+        // never opens Queryra's own screen and never scrolls to the widget.
+        // Registered AFTER the three above, which is also the order they print in,
+        // and it stands down for every one of them — see ai_off_notice_applies().
+        add_action('admin_notices', array($this, 'maybe_render_ai_off_notice'));
+        add_action('admin_init',    array($this, 'maybe_handle_ai_off_action'));
+
         // LAZY validation safety net. The WP 7.0 Connectors UI writes the
         // API key directly to wp_options via $wpdb (bypassing update_option),
         // so our pre_update_option / update_option_* hooks never fire for
@@ -145,7 +176,7 @@ class Queryra_Search {
     public static function log($msg) {
         if (defined('WP_DEBUG') && WP_DEBUG) {
             // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- diagnostic output gated by WP_DEBUG; silent in production.
-            error_log('[Queryra v1.4] ' . $msg);
+            error_log('[Queryra v' . QUERYRA_VERSION . '] ' . $msg);
         }
     }
 
@@ -196,15 +227,74 @@ class Queryra_Search {
     }
 
     /**
-     * Reject empty overwrites of a previously-set API key.
+     * How long to wait before re-validating a key whose last check failed.
+     *
+     * The retry used to be a flat 15 minutes with no end to it, on a filter
+     * attached to global admin_init — so a key the API kept refusing bought
+     * the owner a blocking request on every wp-admin screen, four times an
+     * hour, indefinitely. An API that is refusing a key now will still refuse
+     * it in six hours, so the interval grows and then stops growing.
+     */
+    const KEY_VALIDATION_BACKOFF = array(900, 3600, 21600, 86400);
+
+    /**
+     * Seconds allowed for a validation that nobody asked for.
+     *
+     * A save is a deliberate act and can afford the default 30; a background
+     * re-check riding along on someone's page load cannot. Same budget the
+     * search path uses.
+     */
+    const LAZY_VALIDATION_TIMEOUT = 8;
+
+    /* ─────────────────────────────────────────────────────────────────
+     * "Your records are indexed and AI search is switched off."
+     * ───────────────────────────────────────────────────────────────── */
+
+    /**
+     * The three screens that notice may appear on, and no others.
+     *
+     * Wider than Queryra_Notices::SCREENS by exactly one, the plugins list, and
+     * deliberately so: an owner who set the plugin up by hand and never came back
+     * passes through plugins.php and nowhere else. It is NOT the wizard — a warning
+     * box above step 1 of onboarding is the worst place for it, and a WordPress.org
+     * reviewer is redirected onto that screen within the first ninety seconds.
+     */
+    const AI_OFF_SCREENS = array('dashboard', 'plugins', 'toplevel_page_queryra-search');
+
+    /** How long a dismissal holds before the same state may speak again. */
+    const AI_OFF_SNOOZE = 2592000;          // 30 days
+
+    /** When the owner last put it away. Absent means never. */
+    const AI_OFF_SNOOZE_OPTION = 'queryra_ai_off_snoozed';
+
+    /** One-shot confirmation after the button is used. */
+    const AI_OFF_DONE_TRANSIENT = 'queryra_ai_turned_on';
+
+    /**
+     * Reject empty overwrites of a previously-set API key — except a real one.
+     *
+     * The protection exists because masked displays get written back to
+     * storage as credentials, and because a shared settings group used to make
+     * options.php null out fields that merely lived on another tab. Neither of
+     * those arrives as a submission of the Settings tab's own form with the
+     * key field present and empty, so that one shape is let through. Without
+     * it there is no way to disconnect a site: emptying the field silently
+     * restored the old key.
      */
     public function guard_api_key_overwrite($new_value, $old_value) {
         self::log('pre_update_option_queryra_api_key — old_len=' . strlen((string)$old_value) . ' new_len=' . strlen((string)$new_value));
-        if (empty(trim((string) $new_value)) && !empty($old_value)) {
-            self::log('pre_update_option — BLOCKED empty overwrite (preserving old key)');
-            return $old_value;
+
+        if (trim((string) $new_value) !== '' || empty($old_value)) {
+            return $new_value;
         }
-        return $new_value;
+
+        if (class_exists('Queryra_Admin') && Queryra_Admin::is_deliberate_key_clear()) {
+            self::log('pre_update_option — ALLOWED deliberate clear from the Settings tab');
+            return '';
+        }
+
+        self::log('pre_update_option — BLOCKED empty overwrite (preserving old key)');
+        return $old_value;
     }
 
     /**
@@ -225,6 +315,18 @@ class Queryra_Search {
      */
     public function verify_api_key_after_save($old_value, $new_value) {
         self::log('HOOK update_option_queryra_api_key — old_len=' . strlen((string)$old_value) . ' new_len=' . strlen((string)$new_value));
+
+        // An empty value can only get here through a deliberate clear — the
+        // guard on pre_update_option turns every other empty write back. Flag
+        // it so the owner is told plainly that AI search is now off, rather
+        // than finding out from the search results.
+        if (trim((string) $new_value) === '' && trim((string) $old_value) !== '') {
+            update_option('queryra_api_key_cleared', 1, false);
+            self::log('HOOK update_option_queryra_api_key — key cleared, notice flagged');
+        } elseif (trim((string) $new_value) !== '') {
+            delete_option('queryra_api_key_cleared');
+        }
+
         $this->verify_api_key($new_value);
     }
 
@@ -242,14 +344,36 @@ class Queryra_Search {
      * a clear pass/fail message — giving the user authoritative feedback
      * regardless of what third-party UIs displayed at the moment of save.
      */
-    private function verify_api_key($key) {
-        self::log('verify_api_key() ENTER — key_len=' . strlen((string)$key));
+    /**
+     * Identity of a validation RESULT: the key together with its outcome.
+     *
+     * This used to be md5($key) alone, computed once before the success/failure branch
+     * and written identically by both. The notice renderer skips a result whose hash it
+     * has already shown, so once a success had been shown for a key, the SAME key going
+     * bad produced the same hash, matched the already-notified value, and the owner was
+     * NEVER told their key had stopped working — the one notice that most needs to
+     * arrive. Two comments in this file asserted the opposite.
+     *
+     * Named rather than inlined so the test suite exercises the real derivation instead
+     * of a copy of it.
+     *
+     * @param string $key   The API key.
+     * @param bool   $is_ok Whether validation succeeded.
+     * @return string
+     */
+    public static function key_validation_hash($key, $is_ok) {
+        return md5((string) $key . '|' . ($is_ok ? 'ok' : 'fail'));
+    }
+
+    private function verify_api_key($key, $timeout = 30) {
+        self::log('verify_api_key() ENTER — key_len=' . strlen((string)$key) . ' timeout=' . (int) $timeout);
 
         if (empty($key)) {
             self::log('verify_api_key — empty key, clearing validation state');
             delete_option('queryra_api_key_validation');
             delete_option('queryra_api_key_validated_hash');
             delete_option('queryra_api_key_notified_hash');
+            delete_option('queryra_api_key_validation_failures');
             // legacy transient cleanup (pre-1.4 path)
             delete_transient('queryra_api_key_status');
             return;
@@ -258,10 +382,10 @@ class Queryra_Search {
         self::log('verify_api_key — instantiating Queryra_API');
         $api    = new Queryra_API();
         self::log('verify_api_key — calling validate_key()');
-        $result = $api->validate_key($key);
+        $result = $api->validate_key($key, $timeout);
         self::log('verify_api_key — validate_key() returned: ' . (is_wp_error($result) ? 'WP_Error("' . $result->get_error_message() . '")' : ($result === true ? 'TRUE' : 'unexpected')));
 
-        $hash = md5((string)$key);
+        $hash = self::key_validation_hash($key, $result === true);
 
         if ($result === true) {
             $validation = array(
@@ -270,6 +394,18 @@ class Queryra_Search {
                 'validated_at' => time(),
                 'key_hash'     => $hash,
             );
+            delete_option('queryra_api_key_validation_failures');
+
+            // This install now has a working key, and from here on it keeps
+            // that status even if the key later expires or is cleared. It is
+            // what opens automatic telemetry: nothing automatic leaves an
+            // install that has never connected. Written here, in the branch
+            // that proves it, rather than inferred from the validation option
+            // later — that option is overwritten by the next failure.
+            if (class_exists('Queryra_Analytics')) {
+                Queryra_Analytics::mark_connected();
+            }
+
             self::log('verify_api_key — SUCCESS, storing validation option');
         } else {
             $message = is_wp_error($result) ? $result->get_error_message() : __('Validation failed', 'queryra-ai-search');
@@ -279,7 +415,9 @@ class Queryra_Search {
                 'validated_at' => time(),
                 'key_hash'     => $hash,
             );
-            self::log('verify_api_key — ERROR, storing validation option message="' . $message . '"');
+            $failures = (int) get_option('queryra_api_key_validation_failures', 0) + 1;
+            update_option('queryra_api_key_validation_failures', $failures, false);
+            self::log('verify_api_key — ERROR (' . $failures . ' in a row), storing validation option message="' . $message . '"');
 
             // Emit telemetry — key validation failed. Tells us how many
             // customers paste wrong keys, how many keys expire, and the
@@ -316,6 +454,23 @@ class Queryra_Search {
      * Runs at most ONCE per request (static guard) and only on admin
      * (not on REST/AJAX/cron) to avoid HTTP storms.
      */
+    /**
+     * How long to wait before the next unsolicited re-validation.
+     *
+     * Walks KEY_VALIDATION_BACKOFF by the number of consecutive failures and
+     * stays on the last step. The counter is reset by a success and by a key
+     * change, so fixing the key is felt immediately.
+     *
+     * @return int Seconds
+     */
+    private static function key_validation_backoff() {
+        $failures = (int) get_option('queryra_api_key_validation_failures', 0);
+        $steps    = self::KEY_VALIDATION_BACKOFF;
+        $index    = max(0, min($failures - 1, count($steps) - 1));
+
+        return (int) $steps[$index];
+    }
+
     public function maybe_lazy_validate_key() {
         static $checked = false;
         if ($checked) {
@@ -340,28 +495,65 @@ class Queryra_Search {
             return;
         }
 
-        $current_hash = md5((string)$key);
-        $last_hash    = (string) get_option('queryra_api_key_validated_hash', '');
+        $last_hash = (string) get_option('queryra_api_key_validated_hash', '');
 
-        if ($current_hash === $last_hash) {
-            // Key unchanged since last validation. If that validation
-            // FAILED, retry every 15 minutes — otherwise a transient
-            // network blip during validation would brand a perfectly good
-            // key "invalid" forever (nothing re-checks until the key
-            // itself changes).
+        // Is this the SAME KEY as the one last validated?
+        //
+        // The stored hash does not answer that question directly: it is a
+        // validation RESULT identity, key + outcome (see key_validation_hash),
+        // because the notice renderer has to tell "this key went bad" apart
+        // from "this key is still fine". Asking it "is it the same key" means
+        // accepting either outcome for that key.
+        //
+        // This read used to compute md5($key) alone, which the writer stopped
+        // producing when the outcome was folded into the hash. The two could
+        // then never be equal, so everything below — the 15-minute retry, the
+        // whole KEY_VALIDATION_BACKOFF schedule — was unreachable, and every
+        // qualifying wp-admin page load paid for a blocking validation round
+        // trip instead. Derived through the same function both times so the
+        // two sides cannot drift apart again.
+        $unchanged = $last_hash !== '' && (
+            $last_hash === self::key_validation_hash($key, true)
+            || $last_hash === self::key_validation_hash($key, false)
+        );
+
+        if ($unchanged) {
+            // Key unchanged since last validation. A validation that
+            // SUCCEEDED is not repeated at all — that is the common case, and
+            // it is what makes a wp-admin page load free. A validation that
+            // FAILED is retried on the KEY_VALIDATION_BACKOFF schedule
+            // (15 min, 1 h, 6 h, then daily) — otherwise a transient network
+            // blip during validation would brand a perfectly good key
+            // "invalid" forever, since nothing re-checks until the key itself
+            // changes.
             $validation = get_option('queryra_api_key_validation');
-            if (is_array($validation)
-                && isset($validation['level']) && $validation['level'] === 'error'
-                && (time() - (isset($validation['validated_at']) ? (int) $validation['validated_at'] : 0)) > 15 * MINUTE_IN_SECONDS
+            if (!is_array($validation)
+                || !isset($validation['level'])
+                || $validation['level'] !== 'error'
             ) {
-                self::log('LAZY validate — previous validation errored >15 min ago, retrying');
-                $this->verify_api_key($key);
+                return;
             }
+
+            $since = time() - (isset($validation['validated_at']) ? (int) $validation['validated_at'] : 0);
+            $wait  = self::key_validation_backoff();
+
+            if ($since <= $wait) {
+                return;
+            }
+
+            self::log('LAZY validate — previous validation errored ' . $since . 's ago, wait=' . $wait . 's, retrying');
+            $this->verify_api_key($key, self::LAZY_VALIDATION_TIMEOUT);
             return;
         }
 
-        self::log('LAZY validate — hash changed (last=' . substr($last_hash, 0, 8) . ' current=' . substr($current_hash, 0, 8) . '), running verify_api_key()');
-        $this->verify_api_key($key);
+        self::log('LAZY validate — key changed (last_hash=' . substr($last_hash, 0, 8) . '), running verify_api_key()');
+
+        // A different key is a fresh start: the old key's failures say nothing
+        // about this one, and the owner who just changed it should not have to
+        // wait out a backoff earned by the previous value.
+        delete_option('queryra_api_key_validation_failures');
+
+        $this->verify_api_key($key, self::LAZY_VALIDATION_TIMEOUT);
     }
 
     /**
@@ -373,19 +565,18 @@ class Queryra_Search {
             return;
         }
 
-        // Skip on the Connectors screen — the floating overlay handles that page.
-        // Match by URL too, because WP/ai may register the screen under
-        // different parents across releases.
-        $screen      = function_exists('get_current_screen') ? get_current_screen() : null;
-        $screen_id   = $screen ? $screen->id : '';
-        $request_uri = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-        $known_ids   = array('settings_page_connectors', 'toplevel_page_connectors', 'ai_page_connectors', 'connectors');
-        $is_connectors_screen =
-            in_array($screen_id, $known_ids, true) ||
-            (strpos($request_uri, 'page=connectors') !== false);
+        // Exact screen whitelist: Queryra's own page and the dashboard.
+        //
+        // This used to print on every wp-admin screen except Connectors — the post
+        // editor, the plugins list, Settings, everywhere. Two of this plugin's notice
+        // hooks were global like that, and a reviewer weighs the plugin's TOTAL admin
+        // footprint, so adding a server-driven channel beside them is exactly what would
+        // make him look. The whitelist also covers the Connectors screen for free, which
+        // is what the removed special case was for: the floating overlay owns that page.
+        $screen    = function_exists('get_current_screen') ? get_current_screen() : null;
+        $screen_id = $screen ? $screen->id : '';
 
-        if ($is_connectors_screen) {
-            self::log('maybe_render_api_key_notice — on Connectors screen (id=' . $screen_id . '), deferring to floating overlay');
+        if (!Queryra_Notices::is_notice_screen($screen_id)) {
             return;
         }
 
@@ -412,20 +603,33 @@ class Queryra_Search {
 
         $is_success   = $validation['level'] === 'success';
         $level_class  = $is_success ? 'notice-success' : 'notice-error';
+
+        // Same gauntlet as the notices channel: byte limit, UTF-8, bidi, tags, 300 chars.
+        // This line printed the server's words with no limit and no tag stripping, and it
+        // is the wider of the two doors, so closing only the new one would have been a
+        // gesture rather than a threat model.
+        $safe_message = class_exists('Queryra_Notices')
+            ? Queryra_Notices::sanitize_message($validation['message'])
+            : '';
+        if ($safe_message === '') {
+            $safe_message = $is_success
+                ? __('the key was accepted.', 'queryra-ai-search')
+                : __('the reason was not readable.', 'queryra-ai-search');
+        }
         $settings_url = admin_url('admin.php?page=queryra-search&tab=settings');
         ?>
         <div class="notice <?php echo esc_attr($level_class); ?> is-dismissible">
             <p>
                 <strong>Queryra:</strong>
                 <?php if ($is_success): ?>
-                    <?php echo esc_html($validation['message']); ?>
+                    <?php echo esc_html($safe_message); ?>
                     <a href="<?php echo esc_url($settings_url); ?>"><?php esc_html_e('Open Queryra Settings →', 'queryra-ai-search'); ?></a>
                 <?php else: ?>
                     <?php
                     printf(
                         /* translators: %s: error message returned by Queryra API */
                         esc_html__('The saved API key could not be verified — %s.', 'queryra-ai-search'),
-                        esc_html($validation['message'])
+                        esc_html($safe_message)
                     );
                     ?>
                     <a href="<?php echo esc_url($settings_url); ?>"><?php esc_html_e('Open Queryra Settings →', 'queryra-ai-search'); ?></a>
@@ -435,9 +639,10 @@ class Queryra_Search {
         <?php
 
         // Mark this validation result as "shown" — the next render of the
-        // same key+result will be skipped. A new validation (key changed
-        // or status flipped) will produce a different key_hash and trigger
-        // a fresh notice.
+        // same key+result will be skipped. The hash covers the key AND the
+        // outcome, so a key that changes or a result that flips both produce
+        // a different key_hash and a fresh notice. (It used to cover the key
+        // only, which made the second half of that sentence untrue.)
         if ($current_hash !== '') {
             update_option('queryra_api_key_notified_hash', $current_hash, false);
             self::log('maybe_render_api_key_notice — marked notified_hash=' . substr($current_hash, 0, 8));
@@ -453,6 +658,10 @@ class Queryra_Search {
             new Queryra_Admin();
             new Queryra_Setup_Wizard();
             new Queryra_Deactivation_Survey();
+
+            // What visitors searched for, on the screen an owner actually opens.
+            // Read-only and never runs a search, so it costs nothing from the plan.
+            new Queryra_Dashboard_Widget();
         }
 
         // Run upgrade routine if version changed
@@ -478,6 +687,18 @@ class Queryra_Search {
         // Settings → Connectors alongside OpenAI/Anthropic/Google.
         if (class_exists('Queryra_Connector')) {
             new Queryra_Connector();
+        }
+
+        // Live search — instant product suggestions, matched in the shop.
+        //
+        // Constructed only when the owner switched it on, because the
+        // constructor is what attaches the hooks: with the toggle off there is
+        // no callback that could reach the front end, which is what makes
+        // "off means not one new byte on the shop's pages" mechanical rather
+        // than a promise. No key is needed; the suggestions are the shop's own
+        // data (see Queryra_Live_Search for why only the AI row needs one).
+        if (Queryra_Live_Search::is_enabled()) {
+            new Queryra_Live_Search();
         }
 
         // Third-party plugin integrations (B2BKing, etc.). The loader only
@@ -532,6 +753,20 @@ class Queryra_Search {
         if (!get_option('queryra_pending_activation_event')) {
             return;
         }
+
+        // Nothing automatic leaves an install that has never had a working
+        // key — so HOLD the flag instead of spending it. The activation is
+        // then reported on the first request after the key starts working,
+        // which is also what makes a reinstall visible: the kept key is
+        // re-validated on the next admin page load, and the activation this
+        // flag stands for goes out right after. Deleting it here, as this
+        // method used to unconditionally, would have dropped the event for
+        // good on exactly the installs that later became customers.
+        if (!Queryra_Analytics::install_is_connected()) {
+            return;
+        }
+
+        // Delete BEFORE sending: two concurrent requests must not both fire.
         delete_option('queryra_pending_activation_event');
         Queryra_Analytics::track('plugin_activated');
     }
@@ -539,6 +774,484 @@ class Queryra_Search {
     /**
      * Run one-time upgrade tasks when plugin version changes.
      */
+    /**
+     * Say that AI search is off because the key was removed.
+     *
+     * Not a one-shot: this describes a standing state, so it holds until a key
+     * is entered or the owner acknowledges it. Clearing the key is sometimes
+     * exactly what someone meant to do, which is why it can be dismissed
+     * without entering anything.
+     */
+    public function maybe_render_key_cleared_notice() {
+        if (!get_option('queryra_api_key_cleared') || !current_user_can('manage_options')) {
+            return;
+        }
+
+        // Same whitelist. This renderer had no screen check whatsoever.
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+        if (!Queryra_Notices::is_notice_screen($screen ? $screen->id : '')) {
+            return;
+        }
+
+        // A key is back — the state this notice describes is over.
+        if (get_option('queryra_api_key')) {
+            delete_option('queryra_api_key_cleared');
+            return;
+        }
+
+        $settings_url = admin_url('admin.php?page=queryra-search&tab=settings');
+        $dismiss      = wp_nonce_url(
+            add_query_arg('queryra_dismiss_key_cleared', '1'),
+            'queryra_dismiss_key_cleared'
+        );
+        ?>
+        <div class="notice notice-warning">
+            <p>
+                <strong>Queryra:</strong>
+                <?php esc_html_e('The API key has been removed, so AI search is switched off and WordPress is handling search on its own. Enter a key to turn it back on.', 'queryra-ai-search'); ?>
+                <a href="<?php echo esc_url($settings_url); ?>"><?php esc_html_e('Open Queryra Settings →', 'queryra-ai-search'); ?></a>
+            </p>
+            <p><a href="<?php echo esc_url($dismiss); ?>"><?php esc_html_e('Dismiss', 'queryra-ai-search'); ?></a></p>
+        </div>
+        <?php
+    }
+
+    /**
+     * Acknowledge the cleared-key notice without entering a key.
+     */
+    public function maybe_dismiss_key_cleared_notice() {
+        if (empty($_GET['queryra_dismiss_key_cleared'])) {
+            return;
+        }
+
+        if (!current_user_can('manage_options')
+            || !check_admin_referer('queryra_dismiss_key_cleared')
+        ) {
+            return;
+        }
+
+        delete_option('queryra_api_key_cleared');
+
+        wp_safe_redirect(remove_query_arg(array('queryra_dismiss_key_cleared', '_wpnonce')));
+        exit;
+    }
+
+    /**
+     * Would the API-key verdict notice print on this page view?
+     *
+     * Asked rather than guessed, because the two notices answer the same question
+     * — "is search working?" — and a broken key is the better answer whenever both
+     * are true. The conditions below mirror maybe_render_api_key_notice() exactly;
+     * if that method's gate changes, this one has to change with it.
+     *
+     * @return bool
+     */
+    private function api_key_notice_pending() {
+        $validation = get_option('queryra_api_key_validation');
+
+        if (empty($validation) || empty($validation['level']) || empty($validation['message'])) {
+            return false;
+        }
+        if ($validation['level'] === 'unknown' || $validation['level'] === 'missing') {
+            return false;
+        }
+
+        $notified = (string) get_option('queryra_api_key_notified_hash', '');
+        $current  = isset($validation['key_hash']) ? $validation['key_hash'] : '';
+
+        // Already shown once for this exact key and verdict.
+        if ($notified !== '' && $current !== '' && $notified === $current) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Should the "indexed, and switched off" notice print?
+     *
+     * Pure: no WordPress call, so the whole condition table is testable without a
+     * stub, the same shape and the same reason as
+     * Queryra_Dashboard_Widget::boxes(). The caller below gathers the facts.
+     *
+     * @param array $s screen, network_admin, has_key, ai_on, synced, snoozed_at,
+     *                 now, key_cleared, key_notice_pending, server_notice,
+     *                 cleanup_report
+     * @return bool
+     */
+    public static function ai_off_state_applies(array $s) {
+        // Screens. Three, exactly, and the membership test is here rather than at
+        // the call site so the list cannot be widened by accident somewhere else.
+        if (!isset($s['screen']) || !in_array($s['screen'], self::AI_OFF_SCREENS, true)) {
+            return false;
+        }
+        if (!empty($s['network_admin'])) {
+            return false;
+        }
+
+        // The state itself: connected, something indexed, switch off.
+        if (empty($s['has_key'])) {
+            return false;
+        }
+        if (!empty($s['ai_on'])) {
+            return false;
+        }
+        if (!isset($s['synced']) || $s['synced'] === null) {
+            return false;   // nothing known; silence beats a guess
+        }
+        if ((int) $s['synced'] < 1) {
+            return false;   // the index is the first problem, and the widget says so
+        }
+
+        // Put away by hand, and not yet back.
+        $snoozed = isset($s['snoozed_at']) ? (int) $s['snoozed_at'] : 0;
+        $now     = isset($s['now']) ? (int) $s['now'] : 0;
+        if ($snoozed > 0 && ($now - $snoozed) < self::AI_OFF_SNOOZE) {
+            return false;
+        }
+
+        // At most one Queryra notice on a screen, and this one is the lowest
+        // priority of the four. A key that will not validate, a key the owner
+        // cleared, the one-off index cleanup report and an error sent from our own
+        // API all describe something more urgent than a switch, and three of them
+        // describe a reason the switch would not help anyway.
+        if (!empty($s['key_cleared']) || !empty($s['key_notice_pending']) || !empty($s['server_notice'])) {
+            return false;
+        }
+        // The cleanup report is scoped to Queryra's own screens by a substring test
+        // on the screen id, so it can only collide there.
+        if (!empty($s['cleanup_report']) && strpos($s['screen'], 'queryra') !== false) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * The same question, asked of this WordPress install.
+     *
+     * Every read is local. No HTTP, and deliberately so: this runs on
+     * admin_notices, which fires on page views the owner did not ask us anything on.
+     *
+     * @param string $screen_id
+     * @return bool
+     */
+    private function ai_off_notice_applies($screen_id) {
+        if (!current_user_can('manage_options')) {
+            return false;
+        }
+
+        // The same no-network cascade the dashboard widget uses, so the notice and
+        // the widget on one screen can never read two different sets of figures.
+        // Falls back to the stored option where that class is not loaded.
+        $stats = class_exists('Queryra_Dashboard_Widget')
+            ? Queryra_Dashboard_Widget::cached_account()
+            : get_option('queryra_cached_stats');
+
+        return self::ai_off_state_applies(array(
+            'screen'             => $screen_id,
+            'network_admin'      => function_exists('is_network_admin') && is_network_admin(),
+            'has_key'            => (bool) get_option('queryra_api_key'),
+            'ai_on'              => get_option('queryra_ai_search', '0') === '1',
+            'synced'             => (is_array($stats) && isset($stats['synced_records']))
+                ? (int) $stats['synced_records'] : null,
+            'snoozed_at'         => (int) get_option(self::AI_OFF_SNOOZE_OPTION, 0),
+            'now'                => time(),
+            'key_cleared'        => (bool) get_option('queryra_api_key_cleared'),
+            'key_notice_pending' => $this->api_key_notice_pending(),
+            'server_notice'      => class_exists('Queryra_Notices')
+                && Queryra_Notices::items_for($screen_id) !== array(),
+            'cleanup_report'     => (int) get_option('queryra_index_cleanup_removed', 0) > 0
+                || (int) get_option('queryra_index_cleanup_failed', 0) > 0,
+        ));
+    }
+
+    /**
+     * The notice, and the one-line confirmation that replaces it once it is used.
+     */
+    public function maybe_render_ai_off_notice() {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+
+        $screen    = function_exists('get_current_screen') ? get_current_screen() : null;
+        $screen_id = $screen ? $screen->id : '';
+
+        if (!in_array($screen_id, self::AI_OFF_SCREENS, true)) {
+            return;
+        }
+
+        // One sentence, once, on the screen the owner pressed the button from.
+        if (get_transient(self::AI_OFF_DONE_TRANSIENT)) {
+            delete_transient(self::AI_OFF_DONE_TRANSIENT);
+            ?>
+            <div class="notice notice-success is-dismissible">
+                <p>
+                    <strong>Queryra:</strong>
+                    <?php esc_html_e('AI search is on for your visitors.', 'queryra-ai-search'); ?>
+                </p>
+            </div>
+            <?php
+            return;
+        }
+
+        if (!$this->ai_off_notice_applies($screen_id)) {
+            return;
+        }
+
+        $stats  = class_exists('Queryra_Dashboard_Widget')
+            ? Queryra_Dashboard_Widget::cached_account()
+            : get_option('queryra_cached_stats');
+        $synced = (int) $stats['synced_records'];
+
+        $on = wp_nonce_url(
+            add_query_arg('queryra_ai_on', '1', $this->ai_off_return_url($screen_id)),
+            'queryra_ai_on'
+        );
+        $put_away = wp_nonce_url(
+            add_query_arg('queryra_ai_off_dismiss', '1', $this->ai_off_return_url($screen_id)),
+            'queryra_ai_off_dismiss'
+        );
+        $settings = admin_url('admin.php?page=queryra-search&tab=settings');
+        ?>
+        <div class="notice notice-warning">
+            <p>
+                <?php echo esc_html(sprintf(
+                    /* translators: %s: how many records are indexed. */
+                    __('Queryra: your %s records are imported and indexed, but AI search is switched off, so visitors still get standard WordPress search.', 'queryra-ai-search'),
+                    number_format_i18n($synced)
+                )); ?>
+            </p>
+            <p>
+                <a href="<?php echo esc_url($on); ?>" class="button button-primary"><?php esc_html_e('Turn on AI search', 'queryra-ai-search'); ?></a>
+                <a href="<?php echo esc_url($settings); ?>" style="margin-left: 10px;"><?php esc_html_e('Settings', 'queryra-ai-search'); ?></a>
+                <a href="<?php echo esc_url($put_away); ?>" style="margin-left: 10px; color: #646970;"><?php esc_html_e('Dismiss', 'queryra-ai-search'); ?></a>
+            </p>
+        </div>
+        <?php
+    }
+
+    /**
+     * Where the two links come back to.
+     *
+     * Built from the screen id rather than from REQUEST_URI, for the reason
+     * Queryra_Notices::dismiss_url() gives: a bare add_query_arg() would carry
+     * settings-updated=true along, and the settings screen treats that as a reason
+     * to bypass its snapshot and make two fresh ten-second API calls.
+     *
+     * @param string $screen_id
+     * @return string
+     */
+    private function ai_off_return_url($screen_id) {
+        if ($screen_id === 'plugins') {
+            return admin_url('plugins.php');
+        }
+        if ($screen_id === 'dashboard') {
+            return admin_url('index.php');
+        }
+
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- reads which tab is being displayed, while rendering, to build a link back to it. There is no submission here to verify; sanitize_key() reduces the value to [a-z0-9_-] before it reaches a URL.
+        $tab = isset($_GET['tab']) && is_string($_GET['tab']) ? sanitize_key($_GET['tab']) : '';
+
+        return admin_url('admin.php?page=queryra-search' . ($tab !== '' ? '&tab=' . $tab : ''));
+    }
+
+    /**
+     * Turn AI search on. The one place in the plugin that does.
+     *
+     * Two buttons reach it: the one at the end of the Setup Wizard and the one in
+     * the dashboard notice. Both are a click by somebody holding manage_options,
+     * and neither is anything else — nothing in the plugin flips this switch on
+     * its own, at activation, during the wizard's own steps, or on upgrade. That
+     * is the whole reason this is a function rather than two copies of the same
+     * three lines: the rule "only an owner's click turns AI search on" is only
+     * checkable if there is one place to check.
+     *
+     * The nonce stays at each door rather than moving in here, for two reasons.
+     * The notice's link needs check_admin_referer(), which verifies the referer
+     * as well as the token, while the wizard's AJAX call needs
+     * check_ajax_referer() and a JSON answer instead of a die(-1). And PHPCS's
+     * NonceVerification sniff — which is what Plugin Check runs — looks for the
+     * check in the same function body that reads $_GET or $_POST, so hiding it
+     * behind a helper would turn a correct guard into a warning.
+     *
+     * @return bool true when the switch is on after this call.
+     */
+    public static function turn_ai_search_on() {
+        if (!current_user_can('manage_options')) {
+            return false;
+        }
+
+        update_option('queryra_ai_search', '1');
+
+        // A dismissal is a statement about a state the owner has now left, so it
+        // must not outlive it: without this, turning AI search on and off again
+        // inside the month would leave the notice silent about the second time.
+        delete_option(self::AI_OFF_SNOOZE_OPTION);
+
+        self::log('ai search turned on by the owner');
+
+        return self::ai_search_is_on(get_option('queryra_ai_search', '0'));
+    }
+
+    /**
+     * Is this stored value the switch in its "on" position?
+     *
+     * Two shapes mean on, and the reason is worth writing down, because the
+     * obvious === '1' is wrong in exactly one place: here.
+     *
+     * queryra_ai_search is registered with rest_sanitize_boolean() as its
+     * sanitiser, so update_option() stores boolean true in the option cache for
+     * the remainder of the request that wrote it, while the row itself holds
+     * '1' and every later request reads back the string. Checking === '1'
+     * immediately after the write therefore says the write failed when it
+     * succeeded — which is what the wizard's button did on a live install on
+     * 1 December 2026: it turned AI search on and then told the owner it could
+     * not. The unit suite could not see it, because its stubs have no
+     * sanitize_option filter.
+     *
+     * Everywhere else in the plugin reads the switch on a later request, where
+     * it is the string, so === '1' stays correct there and is left alone.
+     *
+     * @param mixed $value Whatever get_option() handed back.
+     * @return bool
+     */
+    public static function ai_search_is_on($value) {
+        return $value === '1' || $value === true || $value === 1;
+    }
+
+    /**
+     * The button and the dismissal.
+     *
+     * Deliberately not screen-gated: the redirect may land anywhere. Gated by
+     * capability and by an action-scoped nonce, which is the whole of what either
+     * of these two writes needs.
+     */
+    public function maybe_handle_ai_off_action() {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+
+        if (!empty($_GET['queryra_ai_on'])) {
+            check_admin_referer('queryra_ai_on');
+
+            self::turn_ai_search_on();
+
+            // Short, because it only has to survive the redirect that follows.
+            set_transient(self::AI_OFF_DONE_TRANSIENT, 1, MINUTE_IN_SECONDS);
+
+            wp_safe_redirect(remove_query_arg(array('queryra_ai_on', '_wpnonce')));
+            exit;
+        }
+
+        if (!empty($_GET['queryra_ai_off_dismiss'])) {
+            check_admin_referer('queryra_ai_off_dismiss');
+
+            update_option(self::AI_OFF_SNOOZE_OPTION, time(), false);
+
+            wp_safe_redirect(remove_query_arg(array('queryra_ai_off_dismiss', '_wpnonce')));
+            exit;
+        }
+    }
+
+    /**
+     * Report the one-off index cleanup, until the owner dismisses it.
+     *
+     * Persisted rather than transient: this says content was taken out of
+     * search, which is worth seeing even if nobody was in the admin the minute
+     * it ran.
+     */
+    public function maybe_render_index_cleanup_notice() {
+        $removed = (int) get_option('queryra_index_cleanup_removed', 0);
+        $failed  = (int) get_option('queryra_index_cleanup_failed', 0);
+        $capped  = (int) get_option('queryra_index_cleanup_capped', 0);
+
+        if ($removed < 1 && $failed < 1) {
+            return;
+        }
+
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+        if (!$screen || strpos($screen->id, 'queryra') === false) {
+            return;
+        }
+
+        $lines = array();
+
+        if ($removed > 0) {
+            $lines[] = sprintf(
+                /* translators: %d: number of records removed from the search index. */
+                _n(
+                    'Removed %d record that should not have been searchable: content behind a password, or a product you excluded from search results.',
+                    'Removed %d records that should not have been searchable: content behind a password, or products you excluded from search results.',
+                    $removed,
+                    'queryra-ai-search'
+                ),
+                $removed
+            );
+        }
+
+        if ($failed > 0) {
+            $lines[] = sprintf(
+                /* translators: %d: number of records that could not be removed. */
+                _n(
+                    '%d record could not be removed because the API did not answer. Re-import from the Sync tab to finish the job.',
+                    '%d records could not be removed because the API did not answer. Re-import from the Sync tab to finish the job.',
+                    $failed,
+                    'queryra-ai-search'
+                ),
+                $failed
+            );
+        }
+
+        if ($capped > 0) {
+            $lines[] = sprintf(
+                /* translators: %d: number of further records left for a re-import. */
+                _n(
+                    '%d further record was left for a re-import.',
+                    '%d further records were left for a re-import.',
+                    $capped,
+                    'queryra-ai-search'
+                ),
+                $capped
+            );
+        }
+
+        $dismiss = wp_nonce_url(
+            add_query_arg('queryra_dismiss_cleanup', '1'),
+            'queryra_dismiss_cleanup'
+        );
+
+        printf(
+            '<div class="notice notice-%s"><p>%s</p><p><a href="%s">%s</a></p></div>',
+            $failed > 0 ? 'warning' : 'success',
+            esc_html(implode(' ', $lines)),
+            esc_url($dismiss),
+            esc_html__('Dismiss', 'queryra-ai-search')
+        );
+    }
+
+    /**
+     * Clear the cleanup result once the owner has read it.
+     */
+    public function maybe_dismiss_index_cleanup_notice() {
+        if (empty($_GET['queryra_dismiss_cleanup'])) {
+            return;
+        }
+
+        if (!current_user_can('manage_options')
+            || !check_admin_referer('queryra_dismiss_cleanup')
+        ) {
+            return;
+        }
+
+        delete_option('queryra_index_cleanup_removed');
+        delete_option('queryra_index_cleanup_failed');
+        delete_option('queryra_index_cleanup_capped');
+
+        wp_safe_redirect(remove_query_arg(array('queryra_dismiss_cleanup', '_wpnonce')));
+        exit;
+    }
+
     private function maybe_upgrade() {
         $stored_version = get_option('queryra_plugin_version', '0');
 
@@ -571,6 +1284,23 @@ class Queryra_Search {
         ) {
             update_option('queryra_cache_duration', 86400);
             self::log('upgrade 1.5.1 — cache duration was 0 (bug), restored to 86400');
+        }
+
+        // 1.5.6: take back records that should never have been sent — posts
+        // behind a password, and products the owner excluded from search.
+        // Scheduled rather than run inline because this fires on an admin page
+        // load, and a run of delete calls does not belong in someone's page
+        // render. The fresh-install case is decided inside the predicate, not
+        // here: see Queryra_Sync::should_schedule_index_cleanup().
+        if (Queryra_Sync::should_schedule_index_cleanup(
+                $stored_version,
+                (bool) get_option('queryra_api_key'),
+                (bool) get_option('queryra_index_cleanup_done')
+            )
+            && !wp_next_scheduled('queryra_index_cleanup')
+        ) {
+            wp_schedule_single_event(time() + 120, 'queryra_index_cleanup');
+            self::log('upgrade 1.5.6 — index cleanup scheduled');
         }
 
         update_option('queryra_plugin_version', QUERYRA_VERSION);
@@ -674,7 +1404,15 @@ class Queryra_Search {
         $screen_id   = $screen ? $screen->id : '';
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only screen detection, no state change
         $request_uri = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-        $known_ids   = array('settings_page_connectors', 'toplevel_page_connectors', 'ai_page_connectors', 'connectors');
+        // 'options-connectors' is the one that actually matches a released
+        // WordPress. Core serves the screen from wp-admin/options-connectors.php,
+        // registered in menu.php as a submenu of Settings, in 7.0, 7.1 and 7.2
+        // alike — so get_current_screen()->id is 'options-connectors' and the
+        // URL carries no page= argument at all. The four ids below are the
+        // shapes a ?page=connectors submenu would have produced; none of them
+        // ever fired, which is why this notice had never appeared on any
+        // version. They stay in case the screen moves again.
+        $known_ids   = array('options-connectors', 'settings_page_connectors', 'toplevel_page_connectors', 'ai_page_connectors', 'connectors');
         $is_connectors_screen =
             in_array($screen_id, $known_ids, true) ||
             (strpos($request_uri, 'page=connectors') !== false);
@@ -720,13 +1458,6 @@ class Queryra_Search {
                     args.unshift(PREFIX);
                     console.log.apply(console, args);
                 }
-            }
-
-            // TEST MODE: ?queryra_force_invalid=1 forces an error result so the
-            // toast-hijack can be verified on a valid key without touching it.
-            if (window.location.search.indexOf('queryra_force_invalid=1') !== -1) {
-                INITIAL_STATUS = { level: 'error', message: 'FORCED INVALID FOR TESTING (queryra_force_invalid=1)' };
-                log('TEST MODE: forcing invalid status');
             }
 
             var el = document.getElementById('queryra-connectors-floating-notice');

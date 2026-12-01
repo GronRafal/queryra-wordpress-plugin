@@ -41,6 +41,10 @@ class Queryra_Setup_Wizard {
         add_action('wp_ajax_queryra_wizard_test_search', array($this, 'ajax_test_search'));
         add_action('wp_ajax_queryra_wizard_mark_import_done', array($this, 'ajax_mark_import_done'));
 
+        // The one write the wizard makes to the AI search switch, and only from
+        // a click on step 4. See ajax_enable_ai_search().
+        add_action('wp_ajax_queryra_wizard_enable_ai_search', array($this, 'ajax_enable_ai_search'));
+
         // Site-profile question (install survey / onboarding ad — SPEC
         // 2026-07-20). Saves the answer or the skip; skip sends NOTHING.
         add_action('wp_ajax_queryra_wizard_save_site_profile', array($this, 'ajax_save_site_profile'));
@@ -78,7 +82,21 @@ class Queryra_Setup_Wizard {
         wp_localize_script('queryra-wizard', 'queryraWizard', array(
             'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce' => wp_create_nonce('queryra_wizard'),
-            'syncNonce' => wp_create_nonce('queryra_sync')
+            'syncNonce' => wp_create_nonce('queryra_sync'),
+            // Step 4 replaces its own box after the switch is turned on, so the
+            // two sentences it can end on have to reach the browser. Passed
+            // through here rather than written into wizard.js so they are
+            // translatable like the rest of the step, and so the Settings link
+            // is built by admin_url() instead of guessed in JavaScript.
+            'aiOn' => array(
+                'settingsUrl' => admin_url('admin.php?page=queryra-search&tab=settings'),
+                'settingsText' => __('Settings', 'queryra-ai-search'),
+                'working' => __('Turning it on...', 'queryra-ai-search'),
+                /* translators: %s: the word "Settings", which the step turns into a link to that tab. */
+                'done' => __('Setup complete. AI search is on for your visitors. You can turn it off any time in %s.', 'queryra-ai-search'),
+                /* translators: %s: the word "Settings", which the step turns into a link to that tab. */
+                'failed' => __("Couldn't turn it on here. Turn it on in %s.", 'queryra-ai-search'),
+            ),
         ));
     }
 
@@ -108,9 +126,14 @@ class Queryra_Setup_Wizard {
         $this->step = max(1, min($this->step, $this->total_steps));
 
         // Track wizard opened (only on first step, first visit)
+        // The marker is set only if the event actually left the site. Step 1 is
+        // the screen where the key gets pasted, so on a fresh install this runs
+        // BEFORE there is a working key and the event is held back; burning the
+        // 24-hour marker anyway would turn "held back" into "lost".
         if ($this->step === 1 && !get_transient('queryra_wizard_opened_tracked')) {
-            Queryra_Analytics::track('wizard_opened');
-            set_transient('queryra_wizard_opened_tracked', true, DAY_IN_SECONDS);
+            if (Queryra_Analytics::track('wizard_opened')) {
+                set_transient('queryra_wizard_opened_tracked', true, DAY_IN_SECONDS);
+            }
         }
 
         // Calculate progress percentage
@@ -228,62 +251,44 @@ class Queryra_Setup_Wizard {
                 <div id="queryra-existing-form" class="queryra-connection-form" style="<?php echo $has_key ? '' : 'display: none;'; ?>">
                     <div class="queryra-form-field">
                         <label for="queryra-api-key">API Key</label>
-                        <input type="text"
+                        <input type="password"
                                id="queryra-api-key"
-                               class="queryra-input queryra-masked-key"
+                               class="queryra-input"
                                placeholder="sk_live_..."
-                               autocomplete="off"
+                               autocomplete="new-password"
                                spellcheck="false"
                                value="<?php echo esc_attr($current_api_key); ?>">
+                        <button type="button" class="queryra-reveal-key" data-target="queryra-api-key" aria-pressed="false">Show</button>
                         <p class="queryra-field-note">
-                            Enter your Queryra API key (click the field to edit). You can find it in your
+                            <?php
+                            // The browser hides the characters and the field's value is always the
+                            // real key. The code replaced here wrote bullets into the field and put
+                            // the key back on mousedown — so reaching the button by keyboard sent
+                            // the bullets instead. There is nothing to restore now, so there is no
+                            // event path left to miss.
+                            if ($current_api_key !== '') {
+                                printf(
+                                    /* translators: %s: last four characters of the stored API key. */
+                                    esc_html__('Key is set and ends in %s.', 'queryra-ai-search'),
+                                    esc_html(substr($current_api_key, -4))
+                                );
+                                echo ' ';
+                            }
+                            ?>
+                            Enter your Queryra API key. You can find it in your
                             <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/api-keys')); ?>" target="_blank" rel="noopener">Dashboard Settings</a>.
                         </p>
                         <script>
                         (function($) {
-                            // Connectors-API-style masking: last 4 chars visible, bullets for the rest.
-                            function mask(s) {
-                                if (!s || s.length <= 4) return s || '';
-                                var bullets = new Array(Math.min(s.length - 4, 24) + 1).join('•');
-                                return bullets + s.slice(-4);
-                            }
-                            $('.queryra-masked-key').each(function() {
-                                var $input = $(this);
-                                if ($input.data('queryraMaskBound')) return;
-                                $input.data('queryraMaskBound', true);
-                                var real = $input.val();
-                                $input.data('realValue', real);
-                                if (real && real.length > 4) {
-                                    $input.val(mask(real));
-                                }
-                                $input.on('focus', function() {
-                                    var $t = $(this);
-                                    $t.val($t.data('realValue') || '');
-                                    setTimeout(function() { $t.select(); }, 0);
-                                });
-                                $input.on('input', function() {
-                                    $(this).data('realValue', $(this).val());
-                                });
-                                $input.on('blur', function() {
-                                    var $t = $(this);
-                                    var v = $t.data('realValue');
-                                    if (v && v.length > 4) {
-                                        $t.val(mask(v));
-                                    }
-                                });
-                            });
-                            // Wizard.js reads the value via .val() on click of the Continue button.
-                            // Intercept BEFORE that handler (mousedown fires earlier than click) to
-                            // restore the real value, so bullets never reach the AJAX request.
-                            $(document).on('mousedown', '#queryra-save-api-key, #queryra-save-api-key-new', function() {
-                                var $key = $('.queryra-masked-key');
-                                $key.each(function() {
-                                    var $t = $(this);
-                                    var v = $t.data('realValue');
-                                    if (typeof v !== 'undefined' && v !== null) {
-                                        $t.val(v);
-                                    }
-                                });
+                            if (window.queryraRevealBound) { return; }
+                            window.queryraRevealBound = true;
+                            $(document).on('click', '.queryra-reveal-key', function() {
+                                var $b = $(this);
+                                var $i = $('#' + $b.data('target'));
+                                var reveal = $i.attr('type') === 'password';
+                                $i.attr('type', reveal ? 'text' : 'password');
+                                $b.attr('aria-pressed', reveal ? 'true' : 'false')
+                                  .text(reveal ? 'Hide' : 'Show');
                             });
                         })(jQuery);
                         </script>
@@ -332,10 +337,13 @@ class Queryra_Setup_Wizard {
                     <!-- API Key Input -->
                     <div class="queryra-form-field">
                         <label for="queryra-api-key-new">Paste Your API Key</label>
-                        <input type="text"
+                        <input type="password"
                                id="queryra-api-key-new"
                                class="queryra-input"
-                               placeholder="sk_live_...">
+                               placeholder="sk_live_..."
+                               autocomplete="new-password"
+                               spellcheck="false">
+                        <button type="button" class="queryra-reveal-key" data-target="queryra-api-key-new" aria-pressed="false">Show</button>
                         <p class="queryra-field-note">
                             After creating your account, copy the API key from your dashboard and paste it here
                         </p>
@@ -389,19 +397,22 @@ class Queryra_Setup_Wizard {
         update_option('queryra_cached_stats', $stats_response, false);
         $stats = $stats_response;
 
-        // Count posts and pages
-        $posts_count = wp_count_posts('post');
-        $published_posts = isset($posts_count->publish) ? $posts_count->publish : 0;
-
-        $pages_count = wp_count_posts('page');
-        $published_pages = isset($pages_count->publish) ? $pages_count->publish : 0;
+        // Count posts and pages — through the sync's own rule, not
+        // wp_count_posts(). WordPress counts every published row; the import
+        // refuses password-protected posts, products hidden from search and
+        // WooCommerce's working pages. Counting the WordPress way made this
+        // screen promise a number the next screen could not deliver: on a
+        // fresh store, "11 records will be imported" followed by "Successfully
+        // imported 8 records", the three missing ones being Cart, Checkout and
+        // My account.
+        $published_posts = Queryra_Sync::count_indexable('post');
+        $published_pages = Queryra_Sync::count_indexable('page');
 
         // Count products (if WooCommerce is active)
         $published_products = 0;
         $has_woocommerce = class_exists('WooCommerce');
         if ($has_woocommerce) {
-            $products_count = wp_count_posts('product');
-            $published_products = isset($products_count->publish) ? $products_count->publish : 0;
+            $published_products = Queryra_Sync::count_indexable('product');
         }
 
         // Custom post types — same discovery rule as the Settings → Content
@@ -414,8 +425,7 @@ class Queryra_Setup_Wizard {
             if (in_array($pt_object->name, $cpt_skip, true)) {
                 continue;
             }
-            $cpt_count = wp_count_posts($pt_object->name);
-            $cpt_published = isset($cpt_count->publish) ? (int) $cpt_count->publish : 0;
+            $cpt_published = Queryra_Sync::count_indexable($pt_object->name);
             $custom_types[] = array(
                 'name'  => $pt_object->name,
                 'label' => isset($pt_object->labels->name) ? $pt_object->labels->name : $pt_object->name,
@@ -748,6 +758,29 @@ class Queryra_Setup_Wizard {
      * Step 4: Test Search
      */
     private function render_step_test() {
+        // What the index actually holds. This step used to announce "Your
+        // content is imported and synced" on every visit, including one where
+        // nothing had reached Queryra at all — so the first thing a failed
+        // setup told the owner was that it had succeeded, and the test search
+        // below then returned nothing for reasons the screen had just denied.
+        $stats = null;
+        if (get_option('queryra_api_key')) {
+            $fresh = (new Queryra_API())->get_stats(8);
+            $stats = is_wp_error($fresh) ? get_option('queryra_cached_stats') : $fresh;
+        }
+
+        $total_records  = (is_array($stats) && isset($stats['total_records'])) ? (int) $stats['total_records'] : 0;
+        $synced_records = (is_array($stats) && isset($stats['synced_records'])) ? (int) $stats['synced_records'] : 0;
+
+        // The switch, read from the same local option the front end reads. This
+        // step used to say "Setup Complete! AI-powered search is ready to use."
+        // without looking at it, which on a clean install meant every owner who
+        // finished the wizard was told their visitors had AI search while the
+        // plugin was still handing out WordPress keyword results. The switch
+        // ships off and nothing in this wizard turns it on by itself, so "ready
+        // to use" was wrong on the one path the wizard exists to serve.
+        $ai_search_on = get_option('queryra_ai_search', '0') === '1';
+        $settings_url = admin_url('admin.php?page=queryra-search&tab=settings');
         ?>
         <div class="queryra-wizard-step">
             <h2>Test Your AI Search</h2>
@@ -755,16 +788,62 @@ class Queryra_Setup_Wizard {
                 Direct API test - searches through Queryra without WordPress settings
             </p>
 
-            <!-- Success Message -->
-            <div style="background: #e7f7ed; border-left: 4px solid #00a32a; padding: 20px; border-radius: 4px; margin: 25px 0;">
-                <h4 style="margin: 0 0 10px 0; font-size: 15px; color: #00a32a;">
-                    <span class="dashicons dashicons-yes-alt" style="font-size: 20px; width: 20px; height: 20px;"></span>
-                    Setup Complete!
-                </h4>
-                <p style="margin: 0; color: #1d2327;">
-                    Your content is imported and synced. AI-powered search is ready to use.
-                </p>
-            </div>
+            <?php if ($total_records === 0): ?>
+                <!-- Nothing arrived. Neutral, not a failure — an unfinished
+                     import, pointing back at the step that does it. -->
+                <div style="background: #fcf9e8; border-left: 4px solid #dba617; padding: 20px; border-radius: 4px; margin: 25px 0;">
+                    <h4 style="margin: 0 0 10px 0; font-size: 15px; color: #996800;">
+                        <span class="dashicons dashicons-info" style="font-size: 20px; width: 20px; height: 20px;"></span>
+                        Nothing has reached Queryra yet
+                    </h4>
+                    <p style="margin: 0; color: #1d2327;">
+                        The search below will find nothing until your content is imported.
+                        Go back a step and run the import.
+                    </p>
+                </div>
+            <?php elseif ($synced_records === 0): ?>
+                <div style="background: #fcf9e8; border-left: 4px solid #dba617; padding: 20px; border-radius: 4px; margin: 25px 0;">
+                    <h4 style="margin: 0 0 10px 0; font-size: 15px; color: #996800;">
+                        <span class="dashicons dashicons-info" style="font-size: 20px; width: 20px; height: 20px;"></span>
+                        Your content arrived, but is not indexed yet
+                    </h4>
+                    <p style="margin: 0; color: #1d2327;">
+                        <?php echo esc_html(sprintf('%s records received, none indexed so far.', number_format($total_records))); ?>
+                        Indexing runs on Queryra's side and takes a short while — the search below will stay empty until it finishes.
+                    </p>
+                </div>
+            <?php elseif ($ai_search_on): ?>
+                <!-- Indexed AND switched on: the only state that is actually finished. -->
+                <div style="background: #e7f7ed; border-left: 4px solid #00a32a; padding: 20px; border-radius: 4px; margin: 25px 0;">
+                    <h4 style="margin: 0 0 10px 0; font-size: 15px; color: #00a32a;">
+                        <span class="dashicons dashicons-yes-alt" style="font-size: 20px; width: 20px; height: 20px;"></span>
+                        <?php esc_html_e('Setup complete. AI search is on for your visitors.', 'queryra-ai-search'); ?>
+                    </h4>
+                    <p style="margin: 0; color: #1d2327;">
+                        <?php echo esc_html(sprintf('%s of %s records indexed.', number_format($synced_records), number_format($total_records))); ?>
+                    </p>
+                </div>
+            <?php else: ?>
+                <!-- Indexed, switch still off. Not a fault and not finished: one
+                     step left, and the button that takes it. Blue rather than
+                     amber because nothing is broken, and not green because the
+                     thing the owner came here for is not happening yet.
+                     After the click the whole box is replaced in place by
+                     wizard.js, so the figures below stay put. -->
+                <div id="queryra-enable-ai-box" style="background: #f0f6fc; border-left: 4px solid #2271b1; padding: 20px; border-radius: 4px; margin: 25px 0;">
+                    <h4 style="margin: 0 0 10px 0; font-size: 15px; color: #2271b1;">
+                        <span class="dashicons dashicons-info" style="font-size: 20px; width: 20px; height: 20px;"></span>
+                        <?php esc_html_e('Your content is indexed. One last step: turn on AI search for your visitors.', 'queryra-ai-search'); ?>
+                    </h4>
+                    <p style="margin: 0 0 15px 0; color: #1d2327;">
+                        <?php echo esc_html(sprintf('%s of %s records indexed.', number_format($synced_records), number_format($total_records))); ?>
+                    </p>
+                    <button type="button" id="queryra-enable-ai" class="queryra-button queryra-button-primary">
+                        <span class="dashicons dashicons-yes"></span>
+                        <?php esc_html_e('Turn on AI search', 'queryra-ai-search'); ?>
+                    </button>
+                </div>
+            <?php endif; ?>
 
             <!-- Info Box -->
             <div style="background: #e7f3ff; border-left: 4px solid #2271b1; padding: 15px; margin: 25px 0;">
@@ -926,6 +1005,16 @@ class Queryra_Setup_Wizard {
             <div id="queryra-site-profile-content">
                 <div id="queryra-site-profile-header">
                     <h2>Before we start — a couple of quick questions (optional)</h2>
+                    <?php
+                    // Said out loud because the screen otherwise looks like setup.
+                    // A form in the middle of a wizard reads as something you must
+                    // fill in correctly, and this one arrives before anybody has
+                    // seen the plugin do anything — the worst moment to leave
+                    // someone wondering whether they are configuring it wrongly.
+                    ?>
+                    <p class="queryra-sp-intro" style="margin: 6px 0 0 0; font-size: 13px; opacity: 0.85;">
+                        <?php esc_html_e('Nothing here configures the plugin. Your answers tell us what kind of sites Queryra is used on, so we build for the right ones. Skip them and nothing changes.', 'queryra-ai-search'); ?>
+                    </p>
                 </div>
                 <div id="queryra-site-profile-body">
                     <h3>What kind of site is this for?</h3>
@@ -1085,13 +1174,20 @@ class Queryra_Setup_Wizard {
     /**
      * AJAX: persist the site-profile answer (or skip).
      *
-     * Skip = local record ONLY, nothing leaves the site (wp.org Guideline 7:
-     * sending data after the user declined would be automated collection
-     * without confirmation). An answer = explicit consent via a visible
-     * click, so it is stored locally AND reported: once as a `site_profile`
-     * analytics event, and continuously as extra params on the existing
-     * /status ping (see Queryra_API::build_status_params()) so the backend
-     * can attach it to the account — no new endpoint, no dedicated call path.
+     * Skip = local record only. The fact that the question was shown and
+     * declined is interaction state, not an answer, so it is reported as an
+     * ordinary automatic event — which means it waits for a working key like
+     * every other automatic event, and an install that never connects reports
+     * nothing at all. (wp.org Guideline 7: no answer is ever transmitted from
+     * someone who declined.)
+     *
+     * An answer = explicit consent via a visible click, so it goes out
+     * whatever the key state is, as one `site_profile` event. It is NOT
+     * stored locally and it does NOT ride the /status ping: two earlier
+     * comments here claimed the latter, while build_status_params() sends
+     * only key, instance_id and plugin_type and says in its own note that the
+     * answer is deliberately left out. The event is the only delivery path,
+     * and the only thing kept on the site is the "already asked" flag.
      */
     public function ajax_save_site_profile() {
         check_ajax_referer('queryra_wizard', 'nonce');
@@ -1122,13 +1218,16 @@ class Queryra_Setup_Wizard {
             $source = 'wizard';
         }
 
-        // SKIP: send the interaction STATE only — no answer, no content.
-        // Mirrors feedback_status on plugin_deactivated (spec Part I item 3,
-        // "Analogicznie wizard: qualification_status"). Guideline 7 boundary:
-        // we never transmit a survey answer from someone who declined, but
-        // "the question was shown and declined" is state, not user data —
-        // and without it a skip is indistinguishable from never having seen
-        // the question at all, which is exactly what we need to measure.
+        // SKIP: the interaction STATE only — no answer, no content. Mirrors
+        // feedback_status on plugin_deactivated (spec Part I item 3,
+        // "Analogicznie wizard: qualification_status"): without it a skip is
+        // indistinguishable from never having seen the question, which is
+        // what we want to measure.
+        //
+        // Automatic, deliberately: nobody submitted anything here, so this
+        // does not get the user-initiated exemption and an install with no
+        // working key sends nothing when the question is declined. The local
+        // flag below is still written, so the question is not asked twice.
         if ($skipped) {
             if (class_exists('Queryra_Analytics')) {
                 Queryra_Analytics::track('site_profile', array(
@@ -1156,7 +1255,7 @@ class Queryra_Setup_Wizard {
                 'expectations'         => $expectations,
                 'site_profile_source'  => $source,
                 'site_profile_at'      => gmdate('c'),
-            ));
+            ), true);
         }
 
         update_option('queryra_site_profile_done', 1, false);
@@ -1264,6 +1363,43 @@ class Queryra_Setup_Wizard {
     }
 
     /**
+     * AJAX: turn AI search on, from the button at the end of step 4.
+     *
+     * The wizard's only write to queryra_ai_search, and it happens on a click
+     * and on nothing else — not when the step renders, not when the import
+     * finishes, not when the owner presses Finish. The write itself lives in
+     * Queryra_Search::turn_ai_search_on(), shared with the dashboard notice's
+     * button, so there is exactly one place in the plugin that switches this on.
+     *
+     * check_ajax_referer() is called in its non-fatal form on purpose. The
+     * default dies with a bare "-1" and a 403, which would reach the owner as a
+     * box that silently failed; an expired token is the likeliest failure here,
+     * because step 4 is a page people leave open, and it deserves a sentence
+     * with a way out.
+     */
+    public function ajax_enable_ai_search() {
+        /* translators: %s: the word "Settings", which step 4 turns into a link to that tab. */
+        $failed = array('message' => __("Couldn't turn it on here. Turn it on in %s.", 'queryra-ai-search'));
+
+        if (!check_ajax_referer('queryra_wizard', 'nonce', false)) {
+            wp_send_json_error($failed);
+            return;
+        }
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('message' => 'Unauthorized'));
+            return;
+        }
+
+        if (!class_exists('Queryra_Search') || !Queryra_Search::turn_ai_search_on()) {
+            wp_send_json_error($failed);
+            return;
+        }
+
+        wp_send_json_success();
+    }
+
+    /**
      * AJAX: Check sync status
      */
     public function ajax_check_status() {
@@ -1329,9 +1465,28 @@ class Queryra_Setup_Wizard {
             } elseif ($error_data && isset($error_data['data']['errors']['api_error'][0])) {
                 // Standard error structure
                 $error_info = $error_data['data']['errors']['api_error'][0];
+            } elseif ($error_data && Queryra_API::is_plan_limit(isset($error_data['data']) ? $error_data['data'] : null)) {
+                // The monthly allowance refusal (429) carries its code at the
+                // top level and its wording in `detail`, which request() has
+                // already turned into the error message. Without this branch the
+                // wizard dropped to the generic "did not answer as expected"
+                // line and the reader never saw why, or the route to plans.
+                $error_info = array(
+                    'error'   => Queryra_API::error_code($error_data['data']),
+                    'message' => $error_message,
+                );
             } else {
-                // Unknown structure - return default message
-                wp_send_json_error(array('message' => $error_message));
+                // Nothing recognisable in the payload. The raw text used to go
+                // straight onto the screen, so at the one moment the wizard is
+                // meant to reassure someone they met a transport error or a
+                // fragment of JSON. The detail goes to the log, where support
+                // can reach it; the reader gets a sentence.
+                if (class_exists('Queryra_Search')) {
+                    Queryra_Search::log('wizard test search — unrecognised API error: ' . $error_message);
+                }
+                wp_send_json_error(array(
+                    'message' => __('The search could not be completed — Queryra did not answer as expected. This is usually temporary; try again in a moment.', 'queryra-ai-search'),
+                ));
                 return;
             }
 
@@ -1362,8 +1517,25 @@ class Queryra_Setup_Wizard {
                 return;
             }
 
-            // Default error handling for other errors
-            wp_send_json_error(array('message' => $error_message));
+            // Anything else the API returned in a shape we recognise.
+            //
+            // $error_message here is what json_decode() was handed above, so it
+            // can be the raw payload — printing it puts wire format in front of
+            // someone setting the plugin up. Prefer the message the API put
+            // inside its own structure, and fall back to a sentence.
+            $structured = (isset($error_info['message']) && is_string($error_info['message']) && $error_info['message'] !== '')
+                ? $error_info['message']
+                : '';
+
+            if ($structured === '' && class_exists('Queryra_Search')) {
+                Queryra_Search::log('wizard test search — error with no readable message: ' . $error_message);
+            }
+
+            wp_send_json_error(array(
+                'message' => $structured !== ''
+                    ? $structured
+                    : __('The search could not be completed — Queryra did not answer as expected. This is usually temporary; try again in a moment.', 'queryra-ai-search'),
+            ));
             return;
         }
 

@@ -1,0 +1,31 @@
+# Not part of the WordPress.org package.
+#
+# The real build is a copy of a fixed file list into SVN, so nothing here is
+# included either way. This file states the same exclusions for tooling that
+# builds an archive from the repository instead.
+
+/.git
+/.github
+/.gitignore
+/.idea
+/.claude
+/.distignore
+/tests
+/queryra-ai-search
+/scripts
+/README.md
+/TODO.md
+/CLAUDE.md
+
+# The wordpress.org marketing images. They live in the SVN assets/ directory,
+# which is NOT part of what a site downloads — but a copy also sits in trunk,
+# so every install and update has been pulling about 7.7 MB of banners and
+# screenshots the plugin never reads. Only the 17 KB icon is used at runtime
+# (the WordPress 7.0 Connectors card), so that one ships and the rest does not.
+/assets/banner-1544x500.png
+/assets/banner-772x250.png
+/assets/icon-256x256.png
+# A pattern, not six file names: the list was written when there were six
+# screenshots, and the seventh - added on 1 Dec 2026 when live search took
+# slot 1 - went straight into the package because nothing named it.
+/assets/screenshot-*.png

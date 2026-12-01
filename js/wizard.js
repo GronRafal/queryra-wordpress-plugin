@@ -391,6 +391,78 @@ jQuery(document).ready(function($) {
         window.location.href = '?page=queryra-setup-wizard&step=4';
     });
 
+    // Step 4: Turn on AI search.
+    //
+    // The step used to end on "Setup Complete! AI-powered search is ready to
+    // use." whatever the switch said, which on a clean install was every time.
+    // This is the click that makes that sentence true, and it is the only thing
+    // in the wizard that writes the switch. The box is replaced in place rather
+    // than reloading the step, so the test search below keeps whatever the owner
+    // was doing with it.
+    $('#queryra-enable-ai').on('click', function() {
+        var $button = $(this);
+        var $box = $('#queryra-enable-ai-box');
+        var texts = (queryraWizard && queryraWizard.aiOn) ? queryraWizard.aiOn : {};
+
+        $button.prop('disabled', true).html('<span class="dashicons dashicons-update" style="animation: rotation 2s infinite linear;"></span> ' + escapeHtml(texts.working || 'Turning it on...'));
+
+        // Both sentences carry a %s where the word "Settings" goes, so the link
+        // lands inside the sentence in any language rather than being bolted on
+        // after the full stop. Escape first, then substitute: escapeHtml leaves
+        // the placeholder alone, so the anchor is the only markup that survives.
+        function withLink(sentence, fallback) {
+            var link = '<a href="' + escapeHtml(texts.settingsUrl || '') + '">'
+                + escapeHtml(texts.settingsText || 'Settings') + '</a>';
+            var text = escapeHtml(sentence || fallback);
+
+            return text.indexOf('%s') === -1 ? text : text.replace('%s', link);
+        }
+
+        function settled(ok, sentence, fallback) {
+            if (ok) {
+                $box.css({ background: '#e7f7ed', borderLeftColor: '#00a32a' }).html(
+                    '<h4 style="margin: 0; font-size: 15px; color: #00a32a;">' +
+                    '<span class="dashicons dashicons-yes-alt" style="font-size: 20px; width: 20px; height: 20px;"></span> ' +
+                    withLink(sentence, fallback) + '</h4>'
+                );
+                return;
+            }
+
+            // Still blue, not red: nothing broke on the site, the one thing that
+            // did not happen is this write, and the sentence says where to go.
+            $box.html(
+                '<h4 style="margin: 0; font-size: 15px; color: #2271b1;">' +
+                '<span class="dashicons dashicons-warning" style="font-size: 20px; width: 20px; height: 20px;"></span> ' +
+                withLink(sentence, fallback) + '</h4>'
+            );
+        }
+
+        $.ajax({
+            url: queryraWizard.ajaxUrl,
+            type: 'POST',
+            data: {
+                action: 'queryra_wizard_enable_ai_search',
+                nonce: queryraWizard.nonce
+            },
+            success: function(response) {
+                if (response && response.success) {
+                    settled(true, texts.done, 'Setup complete. AI search is on for your visitors. You can turn it off any time in %s.');
+                } else {
+                    var msg = (response && response.data && response.data.message)
+                        ? response.data.message
+                        : texts.failed;
+                    settled(false, msg, "Couldn't turn it on here. Turn it on in %s.");
+                }
+            },
+            // A dead connection, a 403 from a security plugin, or anything else
+            // that never reaches the handler ends in the same sentence: the one
+            // thing the owner needs is the route that does not depend on us.
+            error: function() {
+                settled(false, texts.failed, "Couldn't turn it on here. Turn it on in %s.");
+            }
+        });
+    });
+
     // Step 4: Test Search
     $('#queryra-test-search').on('click', function() {
         var query = $('#queryra-test-query').val().trim();
@@ -468,7 +540,9 @@ jQuery(document).ready(function($) {
     $('#queryra-test-query').on('keypress', function(e) {
         if (e.which === 13) {
             e.preventDefault();
-            $('#queryra-test-search').click();
+            // .trigger('click'), not .click(): the shorthand is deprecated and
+            // jQuery Migrate 3.6 (WordPress 7.2) logs a console warning for it.
+            $('#queryra-test-search').trigger('click');
         }
     });
 

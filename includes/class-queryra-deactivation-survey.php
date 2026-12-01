@@ -24,11 +24,38 @@ class Queryra_Deactivation_Survey {
     }
 
     /**
-     * Enqueue scripts only on plugins page
+     * Is this the single-site Plugins screen?
+     *
+     * One check, used by both the script and the modal. Two differently
+     * worded checks of the same screen is exactly what broke this: the
+     * enqueue matched the hook suffix 'plugins.php', which is also the suffix
+     * in Network Admin, while the modal matched the screen id 'plugins',
+     * which there is 'plugins-network'. So on Network Plugins the script
+     * loaded with no modal to open, intercepted the Deactivate click, and
+     * left the plugin impossible to deactivate at all.
+     *
+     * Network Admin is excluded rather than supported. The survey asks one
+     * site's owner why they are leaving, and a network-wide deactivation is a
+     * different act by a different person. Nothing that used to work is lost:
+     * the modal never rendered there.
+     *
+     * @return bool
+     */
+    private function is_plugins_screen() {
+        if (function_exists('is_network_admin') && is_network_admin()) {
+            return false;
+        }
+
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+
+        return $screen !== null && $screen->id === 'plugins';
+    }
+
+    /**
+     * Enqueue scripts only on the single-site plugins page
      */
     public function enqueue_scripts($hook) {
-        // Only load on plugins.php page
-        if ($hook !== 'plugins.php') {
+        if (!$this->is_plugins_screen()) {
             return;
         }
 
@@ -185,9 +212,7 @@ class Queryra_Deactivation_Survey {
      * Render modal HTML
      */
     public function render_modal() {
-        // Only render on plugins page
-        $screen = get_current_screen();
-        if (!$screen || $screen->id !== 'plugins') {
+        if (!$this->is_plugins_screen()) {
             return;
         }
 
@@ -199,6 +224,15 @@ class Queryra_Deactivation_Survey {
                 </div>
                 <div id="queryra-deactivation-modal-body">
                     <p>If you have a moment, please let us know why you're deactivating Queryra:</p>
+                    <?php
+                    // The disclosure paragraph further down says WHAT is sent, as
+                    // Guideline 7 requires. This says what the answer is FOR, which
+                    // is the part that was missing: at the moment of leaving, a form
+                    // with no stated purpose reads as an obstacle.
+                    ?>
+                    <p class="queryra-deactivation-purpose" style="font-size: 13px; opacity: 0.85;">
+                        This does not affect the deactivation — it happens either way. These answers are the only way we learn why people leave.
+                    </p>
 
                     <?php
                     // ONE shared textarea below the list, with a prompt that
@@ -341,7 +375,11 @@ class Queryra_Deactivation_Survey {
                 );
             }
 
-            Queryra_Analytics::track('deactivation_feedback', $event_meta);
+            // The person typed this and pressed send, so it is not held back
+            // by the connection gate — same exemption as the site-profile
+            // answer. Note the e-mail copy below leaves regardless, and
+            // QUERYRA_DISABLE_ANALYTICS does not reach it.
+            Queryra_Analytics::track('deactivation_feedback', $event_meta, true);
         }
 
         // Courtesy notification only — the event above is authoritative.

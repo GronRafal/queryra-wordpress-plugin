@@ -200,6 +200,20 @@ class Queryra_Abilities {
                 __('Queryra AI search is disabled in plugin settings.', 'queryra-ai-search')
             );
         }
+
+        // Every call is a paid search against the site owner's plan, and this
+        // route is trivially scriptable. `read` is the lowest capability
+        // WordPress has and every role holds it, so an MCP client — which
+        // authenticates, application passwords being the usual route — passes
+        // unaffected, while an anonymous script does not. The results
+        // themselves were never private; the quota is what needed a gate.
+        if (!current_user_can('read')) {
+            return new WP_Error(
+                'queryra_forbidden',
+                __('Queryra semantic search requires an authenticated WordPress user.', 'queryra-ai-search')
+            );
+        }
+
         return true;
     }
 
@@ -223,14 +237,47 @@ class Queryra_Abilities {
             $this->api = new Queryra_API();
         }
 
-        $api_response = $this->api->search($query, $limit);
-        if (is_wp_error($api_response)) {
-            return $api_response;
+        // Cached first. Nothing here used to be cached at all, so an agent
+        // asking the same question twice paid twice. The caller is part of the
+        // key: the search path caches post IDs it has already filtered, which
+        // is a different shape from the rows this method needs, so the two
+        // cannot share an entry even for an identical query.
+        $cache_key = class_exists('Queryra_Search_Integration')
+            ? Queryra_Search_Integration::search_cache_key(array('ability', $query, $limit))
+            : '';
+        $ttl = class_exists('Queryra_Search_Integration')
+            ? Queryra_Search_Integration::search_cache_ttl()
+            : 0;
+
+        $raw_results = null;
+
+        if ($cache_key !== '') {
+            $cached = get_transient($cache_key);
+            if (is_array($cached)) {
+                $raw_results = $cached;
+            }
         }
 
-        $raw_results = isset($api_response['results']) && is_array($api_response['results'])
-            ? $api_response['results']
-            : array();
+        if ($raw_results === null) {
+            $api_response = $this->api->search($query, $limit);
+            if (is_wp_error($api_response)) {
+                return $api_response;
+            }
+
+            $raw_results = isset($api_response['results']) && is_array($api_response['results'])
+                ? $api_response['results']
+                : array();
+
+            // An empty answer is worth remembering too, and briefly: repeated
+            // misses are the cheapest thing to stop paying for.
+            if ($cache_key !== '' && $ttl !== 0) {
+                set_transient(
+                    $cache_key,
+                    $raw_results,
+                    empty($raw_results) ? 5 * MINUTE_IN_SECONDS : ($ttl === -1 ? YEAR_IN_SECONDS * 10 : $ttl)
+                );
+            }
+        }
 
         $formatted = array();
         foreach ($raw_results as $row) {

@@ -15,19 +15,108 @@ class Queryra_API {
      * API error codes meaning "this account's plan will not serve the request
      * right now" — a business state, not a malfunction.
      *
-     * Read from `errors.api_error[0].error` in the response body. The codes go
-     * here and nowhere else, because the alternative is what this list
+     * Read by error_code() below, which knows both shapes the API uses. The
+     * codes go here and nowhere else, because the alternative is what this list
      * replaced: matching words in the API's prose. That coupling broke
      * silently the moment the free tier was renamed, since the message stopped
      * containing the phrase the plugin was looking for.
      *
-     * INCOMPLETE: the monthly search allowance produces a refusal too
-     * ("Monthly search limit exceeded…"), but its code is not known here yet.
-     * Until it is added, that case is treated as an outage.
+     * SEARCH_LIMIT_EXCEEDED closes the gap this list used to admit to: the
+     * monthly allowance refusal was filed as an outage, which cost the owner
+     * error telemetry and a retry backoff for a business state. The API team
+     * confirmed on 2026-11-24 that it arrives as HTTP 429 with the same
+     * `detail` string as today plus a TOP-LEVEL `error` field.
      */
     const PLAN_LIMIT_ERROR_CODES = array(
         'FREE_PLAN_WINDOW_CLOSED',
+        'SEARCH_LIMIT_EXCEEDED',
     );
+
+    /**
+     * Characters an API key is built from. Anything outside this set means the
+     * value is not a key — see looks_like_mask().
+     */
+    const KEY_CHARSET = '/^[A-Za-z0-9_\-:=.]+$/';
+
+    /**
+     * The API's own error code, wherever this response put it.
+     *
+     * Two shapes are in use and both have to keep working, because the plugin
+     * and the API ship separately and old installs stay on sites for years:
+     *
+     *   {"error": "SEARCH_LIMIT_EXCEEDED", "detail": "…"}        top level (429)
+     *   {"errors": {"api_error": [{"error": "FREE_PLAN_…"}]}}    nested
+     *
+     * The top level is checked first: it is the shape the API is moving to.
+     * Reading both in ONE place is the point — the search path and the setup
+     * wizard each used to dig into the payload themselves, so a new shape meant
+     * two edits and a silent miss if only one was made.
+     *
+     * @param mixed $data Decoded response body, or anything else.
+     * @return string The code, or '' when the response carries none.
+     */
+    public static function error_code($data) {
+        if (!is_array($data)) {
+            return '';
+        }
+
+        if (isset($data['error']) && is_string($data['error'])) {
+            return $data['error'];
+        }
+
+        if (isset($data['errors']['api_error'][0]['error'])
+            && is_string($data['errors']['api_error'][0]['error'])) {
+            return $data['errors']['api_error'][0]['error'];
+        }
+
+        return '';
+    }
+
+    /**
+     * Did the API refuse because of the account's plan or allowance?
+     *
+     * A business state, not a malfunction: the caller must not report it as an
+     * error and must not arm the outage backoff with it.
+     *
+     * @param mixed $data Decoded response body.
+     * @return bool
+     */
+    public static function is_plan_limit($data) {
+        $code = self::error_code($data);
+
+        return $code !== '' && in_array($code, self::PLAN_LIMIT_ERROR_CODES, true);
+    }
+
+    /**
+     * Header the key travels in once the API accepts it.
+     *
+     * Not `Authorization: Bearer`: a Bearer credential is RFC 7235 `token68`,
+     * which has no colon at all and allows `=` only as trailing padding.
+     * Partner keys look like `sk_live_...:ref=partner123`, so Bearer would be
+     * formally malformed for keys that are in use today, and a strict gateway
+     * would be within its rights to reject or truncate them. The cost of a
+     * custom name is that it is not redacted by convention the way
+     * `Authorization` is — the API side has to add it to its redaction list.
+     */
+    const KEY_HEADER = 'X-Queryra-Key';
+
+    /**
+     * Where the key rides when nothing overrides it: the query string (true)
+     * or the KEY_HEADER above (false).
+     *
+     * false since 2026-11-24, when the API confirmed on production that all
+     * eight authenticated endpoints accept the header — `/records/search-stats`
+     * among them, which is the one the public spec does not document and which
+     * a spec-driven rollout would have missed. The key therefore stops being
+     * part of the request address, and our access logs stop collecting every
+     * client's credential.
+     *
+     * The API keeps accepting `?key=` with no end date, because old plugin
+     * versions stay on sites for years and because QUERYRA_SEND_KEY_IN_QUERY
+     * in wp-config.php can force the query string back for one site — the
+     * manual escape hatch for a host or WAF that strips unknown `X-` headers.
+     */
+    const SEND_KEY_IN_QUERY_DEFAULT = false;
 
     /**
      * API Key
@@ -48,11 +137,62 @@ class Queryra_API {
     }
 
     /**
+     * Does the key go in the query string on this site?
+     *
+     * One switch, read at request time, with no state anywhere: no option, no
+     * transient, nothing to invalidate. QUERYRA_SEND_KEY_IN_QUERY in
+     * wp-config.php overrides the default in both directions — any truthy
+     * value forces the query string, false forces the header.
+     *
+     * The truthy direction is the manual escape hatch: a host or WAF that
+     * strips unknown `X-` headers would otherwise send every request without a
+     * credential and answer the owner with "invalid key" on a perfectly good
+     * key. One line in wp-config.php puts that site back to work without
+     * waiting for a plugin release. The false direction is how the header gets
+     * exercised against the real API before the default moves.
+     *
+     * @return bool
+     */
+    public static function send_key_in_query() {
+        if (defined('QUERYRA_SEND_KEY_IN_QUERY')) {
+            return (bool) QUERYRA_SEND_KEY_IN_QUERY;
+        }
+
+        return (bool) self::SEND_KEY_IN_QUERY_DEFAULT;
+    }
+
+    /**
+     * Is this stored value a masked placeholder rather than a key?
+     *
+     * Tested by character set, not by matching a particular mask: the bullet a
+     * credential screen prints is a styling choice and the next screen may use
+     * a different one. A key is made of the characters below and nothing else,
+     * so anything carrying a bullet, an asterisk or a space fails here no
+     * matter which UI produced it — and a future key format stays safe as long
+     * as it keeps to these characters.
+     *
+     * Empty is NOT masked: an unconfigured site is a different state, handled
+     * elsewhere, and reporting it as corruption would be wrong.
+     *
+     * @param string $key Stored key value.
+     * @return bool
+     */
+    public static function looks_like_mask($key) {
+        $key = (string) $key;
+
+        if ($key === '') {
+            return false;
+        }
+
+        return !preg_match(self::KEY_CHARSET, $key);
+    }
+
+    /**
      * Test API connection
      *
      * @return array Response with success status and message
      */
-    public function test_connection() {
+    public function test_connection($timeout = 30) {
         if (empty($this->api_key)) {
             return array(
                 'success' => false,
@@ -60,12 +200,32 @@ class Queryra_API {
             );
         }
 
-        $response = $this->request('GET', '/api/v1/status', $this->build_status_params());
+        $response = $this->request('GET', '/api/v1/status', $this->build_status_params(), null, $timeout);
 
         if (is_wp_error($response)) {
             return array(
                 'success' => false,
                 'message' => $response->get_error_message()
+            );
+        }
+
+        // A 2xx body that is not JSON is not a working connection.
+        //
+        // request() hands back whatever json_decode() made of the body, and
+        // plenty of things answer 200 with HTML: a host error page, a WAF
+        // block page, a captive portal on a staging box. That decodes to null,
+        // which arrived here as "success" — so a key the API never saw could be
+        // stored as valid with level = success, the notice would say the
+        // account is connected, and since point 21 it would also open the
+        // telemetry latch for an install that has never had a working key.
+        //
+        // This check belongs here and not in request(): an empty 2xx body is a
+        // legitimate answer to DELETE, where there is nothing to parse and
+        // nothing to be wrong about.
+        if (!is_array($response)) {
+            return array(
+                'success' => false,
+                'message' => __('The API did not answer with JSON. A firewall, a captive portal or a host error page may be answering in its place.', 'queryra-ai-search')
             );
         }
 
@@ -86,7 +246,7 @@ class Queryra_API {
      * @param string $key Candidate API key to verify.
      * @return true|WP_Error true on success, WP_Error with details on failure.
      */
-    public function validate_key($key) {
+    public function validate_key($key, $timeout = 30) {
         if (class_exists('Queryra_Search')) {
             Queryra_Search::log('validate_key() ENTER — key_len=' . strlen((string)$key));
         }
@@ -104,7 +264,7 @@ class Queryra_API {
         if (class_exists('Queryra_Search')) {
             Queryra_Search::log('validate_key — calling test_connection() against ' . $this->api_url);
         }
-        $result = $this->test_connection();
+        $result = $this->test_connection($timeout);
         if (class_exists('Queryra_Search')) {
             Queryra_Search::log('validate_key — test_connection returned: success=' . (!empty($result['success']) ? 'true' : 'false') . ' msg="' . (isset($result['message']) ? $result['message'] : '') . '"');
         }
@@ -137,9 +297,7 @@ class Queryra_API {
             return new WP_Error('no_records', 'No records to sync');
         }
 
-        $response = $this->request('POST', '/api/v1/records/bulk', array(
-            'key' => $this->api_key
-        ), array(
+        $response = $this->request('POST', '/api/v1/records/bulk', array(), array(
             'products' => $records
         ));
 
@@ -157,9 +315,7 @@ class Queryra_API {
             return new WP_Error('no_api_key', 'API key is required');
         }
 
-        $response = $this->request('DELETE', '/api/v1/records/' . $record_id, array(
-            'key' => $this->api_key
-        ));
+        $response = $this->request('DELETE', '/api/v1/records/' . $record_id);
 
         return $response;
     }
@@ -179,8 +335,56 @@ class Queryra_API {
      * @return mixed Response or WP_Error
      */
     private function request($method, $endpoint, $query_params = array(), $body = null, $timeout = 30) {
+        // Refuse to send a stored value that cannot be a key.
+        //
+        // Credential screens mask what they display, and more than one writes
+        // that masked display straight back to storage — the WordPress 7.0
+        // Connectors UI does it with raw $wpdb, so no update_option filter of
+        // ours ever sees the write. The result is a row of bullets sitting in
+        // the option, sent on every call, answered with 401 every time, for as
+        // long as nobody notices. Checking here rather than at the call sites
+        // covers every endpoint at once and costs one regex per request.
+        if (self::looks_like_mask($this->api_key)) {
+            return new WP_Error(
+                'queryra_key_masked',
+                __('The stored API key is a masked placeholder, not a key. Re-enter it in Settings.', 'queryra-ai-search')
+            );
+        }
+
         // Build URL
         $url = rtrim($this->api_url, '/') . $endpoint;
+
+        $headers = array(
+            'Content-Type' => 'application/json',
+            'User-Agent' => 'Queryra-WordPress/' . QUERYRA_VERSION
+        );
+
+        // The ONE place that attaches the credential.
+        //
+        // It used to be six: every endpoint method put `key` into its own
+        // query parameters, which meant a seventh endpoint could be added
+        // without one. Here it sits next to looks_like_mask() above, so the
+        // guard and the sender are the same few lines and cannot drift apart.
+        //
+        // Why move it out of the URL at all: our own access logs record the
+        // full query string, so today every client's key sits in our text
+        // files and their backups, in APM transaction names, and in whatever
+        // URL somebody pastes into a support ticket. It is NOT about the wire
+        // — over HTTPS the path and query are encrypted — and it is NOT a
+        // boundary against other plugins on the same site, which receive both
+        // the URL and these headers through pre_http_request/http_api_debug.
+        //
+        // Empty stays empty: no header and no parameter, so "no key" cannot
+        // reach the API looking like "key is blank".
+        $key = (string) $this->api_key;
+
+        if ($key !== '') {
+            if (self::send_key_in_query()) {
+                $query_params['key'] = $key;
+            } else {
+                $headers[self::KEY_HEADER] = $key;
+            }
+        }
 
         if (!empty($query_params)) {
             $url .= '?' . http_build_query($query_params);
@@ -190,10 +394,27 @@ class Queryra_API {
         $args = array(
             'method' => $method,
             'timeout' => $timeout,
-            'headers' => array(
-                'Content-Type' => 'application/json',
-                'User-Agent' => 'Queryra-WordPress/' . QUERYRA_VERSION
-            )
+            // Do not follow redirects (the default is 5 hops).
+            //
+            // wp_safe_remote_request() carries custom headers across every hop,
+            // so one misconfigured 301 on our side would hand the key — now a
+            // header — to whatever host the Location points at. The API team
+            // confirmed on 2026-11-24 that none of the plugin's six endpoints
+            // answers 3xx, so there is nothing legitimate to follow: a redirect
+            // here means a misconfiguration or an interception, and both are
+            // better surfaced than followed.
+            //
+            // The base address is an option rather than a constant, so a site
+            // pointed at a host that normalises http -> https or adds a trailing
+            // slash will now get the explicit error below instead of a silent
+            // hop. That is the intended trade: the cause is visible.
+            'redirection' => 0,
+            // The only ceiling that sits ABOVE json_decode(). Without it a 200 MB body
+            // is pulled into memory and decoded before a single line of the plugin's own
+            // validation exists, which is a shape of exposure older than the notices
+            // channel: it applies to every call this client makes.
+            'limit_response_size' => 262144,
+            'headers' => $headers
         );
 
         // Add body for POST requests
@@ -220,13 +441,75 @@ class Queryra_API {
         // Parse JSON
         $data = json_decode($body, true);
 
+        // A redirect is now an answer, not a hop — and it must be an error.
+        //
+        // Without this branch a 3xx falls past the `$code >= 400` check below
+        // and returns json_decode() of a redirect body, i.e. null, which no
+        // caller recognises as a failure. The visitor is fine — the search path
+        // bails at `empty($results['results'])` and WordPress answers — but the
+        // plugin is not: it first RESETS the consecutive-failure counter,
+        // because the call looked like a success, and then caches "no results"
+        // for that term for five minutes. So every redirect degrades search
+        // silently, the outage backoff never escalates, and nothing is ever
+        // reported. Nothing would ever point at the cause.
+        //
+        // This also closes a hole that predates the change: WordPress's HTTP
+        // client does not treat 304, 305 and 306 as redirects, so those already
+        // arrived here unfollowed and took exactly that silent path.
+        if ($code >= 300 && $code < 400) {
+            return new WP_Error(
+                'queryra_unexpected_redirect',
+                __('The API answered with a redirect, which it should never do. Check the API address in your configuration.', 'queryra-ai-search'),
+                array('status' => $code)
+            );
+        }
+
+        // A 2xx body that does not decode is a failure, not an empty answer.
+        //
+        // Two ways to get one, both real: a host error page or WAF block page
+        // answered with 200 and HTML, and a body cut off by the
+        // limit_response_size ceiling above — WordPress's HTTP transport stops
+        // storing at the limit and still reports 200, so a large search result
+        // arrives as truncated JSON. Either way json_decode() returns null, and
+        // null used to travel on as success: the search path read it as "the API
+        // answered, nothing matched", reset the consecutive-failure counter and
+        // cached that emptiness for five minutes. Silent, and nothing pointed at
+        // the cause.
+        //
+        // An EMPTY body stays a success: 204 on DELETE has nothing to decode and
+        // nothing to be wrong about.
+        if ($code < 400 && $data === null && trim((string) $body) !== '') {
+            return new WP_Error(
+                'queryra_bad_json',
+                __('The API answered with something this plugin could not read. The response may have been cut short or replaced by another server.', 'queryra-ai-search'),
+                array('status' => $code, 'bytes' => strlen((string) $body))
+            );
+        }
+
         // Check for API errors
         if ($code >= 400) {
             // Try different error formats
             $message = 'API request failed';
 
             if (isset($data['detail'])) {
-                $message = is_array($data['detail']) ? json_encode($data['detail']) : $data['detail'];
+                // An array detail used to be json_encode()d straight into a message the
+                // owner reads, so a validation error arrived in the admin as raw JSON.
+                // Take the first usable string instead and leave the generic line alone
+                // when there is none.
+                if (is_array($data['detail'])) {
+                    foreach ($data['detail'] as $entry) {
+                        if (is_string($entry) && trim($entry) !== '') {
+                            $message = $entry;
+                            break;
+                        }
+                        if (is_array($entry) && isset($entry['msg']) && is_string($entry['msg'])) {
+                            $message = $entry['msg'];
+                            break;
+                        }
+                    }
+                } elseif (is_string($data['detail'])) {
+                    $message = $data['detail'];
+                }
             } elseif (isset($data['errors']['api_error'][0]['message'])) {
                 // FREE_PLAN_WINDOW_CLOSED format
                 $message = $data['errors']['api_error'][0]['message'];
@@ -250,9 +533,7 @@ class Queryra_API {
             return new WP_Error('no_api_key', 'API key is required');
         }
 
-        $response = $this->request('GET', '/api/v1/records/stats', array(
-            'key' => $this->api_key
-        ), null, $timeout);
+        $response = $this->request('GET', '/api/v1/records/stats', array(), null, $timeout);
 
         return $response;
     }
@@ -275,14 +556,16 @@ class Queryra_API {
     /**
      * Build query parameters for /api/v1/status endpoint.
      *
-     * Always sends: key, instance_id, plugin_type.
+     * Always sends: instance_id, plugin_type.
      * Additionally sends site_url for partner referrals (key contains :ref=CODE).
+     *
+     * The key itself is NOT here: request() attaches it, in the query string or
+     * in a header, for every endpoint at once.
      *
      * @return array Query parameters
      */
     private function build_status_params() {
         $params = array(
-            'key'         => $this->api_key,
             'instance_id' => get_option('queryra_instance_id', ''),
             'plugin_type' => 'wp',
         );
@@ -308,7 +591,7 @@ class Queryra_API {
      * @param int $limit Maximum number of results (default: 20)
      * @return array Response with results
      */
-    public function search($query, $limit = 20, $filters = array()) {
+    public function search($query, $limit = 20, $filters = array(), $source = '') {
         if (empty($this->api_key)) {
             return new WP_Error('no_api_key', 'API key is required');
         }
@@ -318,10 +601,18 @@ class Queryra_API {
         }
 
         $params = array(
-            'key' => $this->api_key,
             'q' => $query,
             'limit' => $limit
         );
+
+        // Where the search came from, when it came from the live-search
+        // dropdown's last row. Counted from our own web server's logs, which is
+        // why one literal value is enough — and why only that literal travels:
+        // the caller reads it from a URL anyone can write, so anything else is
+        // dropped rather than forwarded.
+        if ($source === 'live') {
+            $params['source'] = 'live';
+        }
 
         // Optional scope filters, forwarded verbatim as filter_<dimension>=<value>
         // query parameters and applied by the API BEFORE retrieval.
@@ -368,15 +659,14 @@ class Queryra_API {
      * @param string $period Time period: "7", "30", or "all"
      * @return array Response with search stats
      */
-    public function get_search_stats($period = '30') {
+    public function get_search_stats($period = '30', $timeout = 30) {
         if (empty($this->api_key)) {
             return new WP_Error('no_api_key', 'API key is required');
         }
 
         $response = $this->request('GET', '/api/v1/records/search-stats', array(
-            'key' => $this->api_key,
             'period' => $period
-        ));
+        ), null, $timeout);
 
         return $response;
     }

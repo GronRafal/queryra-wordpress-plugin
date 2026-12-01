@@ -19,6 +19,39 @@ class Queryra_Sync {
      * than content. Kept here as one source of truth so the settings screen
      * can list exactly what ends up filterable.
      */
+    /** Deletes per cleanup run, and seconds between runs. Rate is the point. */
+    const CLEANUP_BATCH = 20;
+    const CLEANUP_INTERVAL = 60;
+
+    /** Upper bound on one cleanup pass, and on how many times it may retry. */
+    const CLEANUP_MAX = 5000;
+    const CLEANUP_MAX_PASSES = 30;
+
+    /** Versions below this one sent records without honouring is_indexable(). */
+    const CLEANUP_FROM_BELOW = '1.5.6';
+
+    /**
+     * WooCommerce pages that exist to do a job, not to be read.
+     *
+     * The shop page is deliberately not here: it is the product archive, and a
+     * store may well have written an introduction on it worth finding.
+     */
+    const WOO_UTILITY_PAGES = array('cart', 'checkout', 'myaccount', 'terms');
+
+    /**
+     * Shortest gap between two clearings of the search cache.
+     *
+     * Dropping the whole cache on every saved product was the wrong trade for
+     * a shop that edits its catalogue all day: every edit sent every term back
+     * to the API. The index on Queryra's side takes its own time to reflect a
+     * change anyway, so clearing more often than this bought precision that
+     * did not exist and spent the plan's searches for it.
+     *
+     * The manual "Clear cache" button does not come through here and is never
+     * throttled.
+     */
+    const CACHE_INVALIDATION_WINDOW = 600;
+
     const SKIPPED_TAXONOMIES = array(
         // Already reported via dedicated fields
         'category', 'post_tag',
@@ -94,6 +127,10 @@ class Queryra_Sync {
             add_action('post_unstuck', array($this, 'sync_post_sticky_change'));
         }
 
+        // Outside the auto-sync guard on purpose: cron fires regardless of
+        // that setting, and this is a one-off repair, not part of auto-sync.
+        add_action('queryra_index_cleanup', array($this, 'run_index_cleanup'));
+
         // AJAX handlers for manual sync
         add_action('wp_ajax_queryra_test_connection', array($this, 'ajax_test_connection'));
 
@@ -142,6 +179,16 @@ class Queryra_Sync {
 
         // Only sync published posts
         if ($post->post_status !== 'publish') {
+            return;
+        }
+
+        // A published post can BECOME ineligible: a password goes on a page,
+        // or a product is taken out of search results. Returning here would
+        // leave the record already in the index untouched, so the exclusion
+        // would only ever apply to new content. Treat it like leaving
+        // `publish` and take back what is there.
+        if (!self::is_indexable($post)) {
+            $this->delete_remote_record($post, 'excluded');
             return;
         }
 
@@ -261,21 +308,30 @@ class Queryra_Sync {
         $record_id = 'wp-' . $post->ID;
         $response = $this->api->delete_record($record_id);
 
-        if (is_wp_error($response)) {
-            // Skip 404s — WordPress/WooCommerce routinely deletes transient
-            // posts that were never synced (cart/session leftovers, drafts,
-            // auto-generated orders), so "record not found" is expected
-            // noise, not a malfunction. Reporting it would flood the channel
-            // and the user's issue log with non-problems.
-            $error_data = $response->get_error_data();
-            if (is_array($error_data) && isset($error_data['status']) && (int) $error_data['status'] === 404) {
-                return;
-            }
-
-            // Real failure (timeout, 5xx, auth) — the record stays in the
-            // index as a ghost result. Same silent-path problem as save.
-            $this->report_auto_sync_failure($context, $post, $response->get_error_message());
+        // Removed from the index, so cached results must stop naming it.
+        //
+        // The 'excluded' context is the privacy one: a published post has just
+        // been given a password or taken out of search results, and a cached
+        // result still naming it would keep it findable. That cannot wait for
+        // the throttle. Other contexts are housekeeping and can.
+        if (!is_wp_error($response)) {
+            self::invalidate_search_cache($context === 'excluded');
+            return;
         }
+
+        // Skip 404s — WordPress/WooCommerce routinely deletes transient
+        // posts that were never synced (cart/session leftovers, drafts,
+        // auto-generated orders), so "record not found" is expected
+        // noise, not a malfunction. Reporting it would flood the channel
+        // and the user's issue log with non-problems.
+        $error_data = $response->get_error_data();
+        if (is_array($error_data) && isset($error_data['status']) && (int) $error_data['status'] === 404) {
+            return;
+        }
+
+        // Real failure (timeout, 5xx, auth) — the record stays in the
+        // index as a ghost result. Same silent-path problem as save.
+        $this->report_auto_sync_failure($context, $post, $response->get_error_message());
     }
 
     /**
@@ -311,6 +367,17 @@ class Queryra_Sync {
      * @return array Result with success status and message
      */
     public function sync_posts($post_ids) {
+        // No API key = plugin not connected yet. Same guard, same reason, as
+        // sync_post_on_save(): refuse before building any record, so a caller
+        // cannot turn an unconfigured plugin into an "API key is required"
+        // failure that gets reported as a malfunction.
+        if (!get_option('queryra_api_key')) {
+            return array(
+                'success' => false,
+                'message' => 'API key is required'
+            );
+        }
+
         if (empty($post_ids)) {
             return array(
                 'success' => false,
@@ -330,7 +397,7 @@ class Queryra_Sync {
         foreach ($post_ids as $post_id) {
             $post = get_post($post_id);
 
-            if (!$post || $post->post_status !== 'publish') {
+            if (!$post || $post->post_status !== 'publish' || !self::is_indexable($post)) {
                 continue;
             }
 
@@ -358,6 +425,10 @@ class Queryra_Sync {
             );
         }
 
+        // What the index holds just changed, so the cached answers about it
+        // are now claims rather than facts.
+        self::invalidate_search_cache();
+
         return array(
             'success' => true,
             'message' => sprintf('Successfully sent %d posts to Queryra', count($records)),
@@ -366,14 +437,455 @@ class Queryra_Sync {
     }
 
     /**
+     * Drop every cached search result.
+     *
+     * A cached entry is the list of post IDs that answered one term, and
+     * nothing records which terms a given post answered — so there is no
+     * narrower unit to invalidate than all of them. Bumping the version salt
+     * is exactly what the admin's "Clear cache" button does, and it is the
+     * only method that works when transients live in an external object cache
+     * instead of wp_options, where the cleanup SQL cannot reach them.
+     *
+     * The cost is real and deliberate: the next search for each term is paid
+     * for again. The alternative is an index that has the content while the
+     * cache denies it, for the whole configured duration — which on "Forever"
+     * is ten years, so a newly published product would never be findable.
+     *
+     * Throttled to CACHE_INVALIDATION_WINDOW, so a batch import clears once
+     * rather than once per batch, and a shop editing products all day keeps a
+     * usable cache. A change inside the window therefore reaches search when
+     * the window closes rather than immediately — acceptable, because the
+     * index itself updates with a delay of its own.
+     *
+     * $immediate skips that wait, and only privacy does: content put behind a
+     * password, taken out of search results, or taken back by the one-off
+     * cleanup. The throttle trades freshness for cost, and that is a fair
+     * trade for a changed price and not a fair trade for a page the owner has
+     * just made non-public — a cached result naming it would keep it in search
+     * for up to ten more minutes.
+     *
+     * No autoload argument, matching the admin's own call, so this option
+     * keeps the autoload setting it was created with. It is read on every
+     * search.
+     *
+     * @param bool $immediate Clear now, whatever the throttle says.
+     */
+    private static function invalidate_search_cache($immediate = false) {
+        if (!$immediate) {
+            $last = (int) get_option('queryra_cache_invalidated_at', 0);
+
+            if ($last > 0 && (time() - $last) < self::CACHE_INVALIDATION_WINDOW) {
+                return;
+            }
+        }
+
+        $version = (int) get_option('queryra_cache_version', 1);
+        update_option('queryra_cache_version', $version + 1);
+
+        // Stamped even when immediate: the cache really was just cleared, so
+        // the next ordinary change has no reason to clear it again at once.
+        update_option('queryra_cache_invalidated_at', time(), false);
+    }
+
+    /**
      * Build record from post
      *
      * @param WP_Post $post Post object
      * @return array Record data
      */
+    /**
+     * Is this post allowed in the search index?
+     *
+     * Two exclusions the readme already promises and the code did not honour.
+     *
+     * A password-protected post keeps post_status 'publish', so every gate in
+     * this class waved it through — title, full content and, for a product,
+     * price and SKU all went to the index. The readme's privacy section states
+     * the opposite in as many words, which is what makes this one not a
+     * preference.
+     *
+     * The product side is narrower than it looks, and deliberately so: only
+     * exclude-from-search is read. A product set to "Shop only" carries that
+     * term and has no business in search results; one set to "Search results
+     * only" carries exclude-from-catalog instead and must stay. Reading both
+     * terms would drop exactly the products the owner wanted findable.
+     *
+     * @param WP_Post $post
+     * @return bool
+     */
+    public static function is_indexable($post) {
+        if (!$post instanceof WP_Post) {
+            return false;
+        }
+
+        if ($post->post_password !== '') {
+            return false;
+        }
+
+        if (taxonomy_exists('product_visibility')
+            && has_term('exclude-from-search', 'product_visibility', $post)
+        ) {
+            return false;
+        }
+
+        // WooCommerce's own working pages are machinery, not content. They were
+        // indexed like anything else and then won searches they have no business
+        // winning: on a live store "what number can I call you guys on" came back
+        // with Account and Login, and "how much does the party music cost" with
+        // Checkout. The honest answer to both was nothing at all.
+        if ($post->post_type === 'page' && function_exists('wc_get_page_id')) {
+            foreach (self::WOO_UTILITY_PAGES as $slug) {
+                $page_id = (int) wc_get_page_id($slug);
+                if ($page_id > 0 && $page_id === (int) $post->ID) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The same rule as is_indexable(), expressed as WP_Query arguments.
+     *
+     * Kept next to its predicate so the two cannot drift. sync_posts() is the
+     * chokepoint that guarantees nothing excluded is ever sent; these
+     * arguments keep the counting and batching queries honest, because
+     * without them the importer reports a total it will never reach and
+     * spends batch slots on posts that sync_posts() then drops.
+     *
+     * @return array
+     */
+    /**
+     * How many published posts of these types the import would actually send.
+     *
+     * Same rule as is_indexable(), via the same arguments, so a screen that
+     * promises a number and the import that fulfils it cannot disagree. The
+     * setup wizard used to count with wp_count_posts()->publish, which knows
+     * nothing about passwords, hidden products or WooCommerce's own pages: on
+     * a fresh store it promised 11 records and imported 8, because Cart,
+     * Checkout and My account are counted by WordPress and refused by us.
+     *
+     * posts_per_page is 1 on purpose — only found_posts is read, so there is
+     * no reason to hydrate rows.
+     *
+     * @param string|array $post_types One or more post types.
+     * @return int
+     */
+    public static function count_indexable($post_types) {
+        $post_types = array_filter((array) $post_types);
+        if (empty($post_types)) {
+            return 0;
+        }
+
+        $query = new WP_Query(array_merge(array(
+            'post_type'              => $post_types,
+            'post_status'            => 'publish',
+            'posts_per_page'         => 1,
+            'fields'                 => 'ids',
+            'ignore_sticky_posts'    => true,
+            'update_post_meta_cache' => false,
+            'update_post_term_cache' => false,
+        ), self::indexable_query_args()));
+
+        return (int) $query->found_posts;
+    }
+
+    private static function indexable_query_args() {
+        $args = array('has_password' => false);
+
+        // WooCommerce's working pages, by ID. is_indexable() already refuses
+        // them at the chokepoint, so none would be sent — but a counting query
+        // that includes them reports a total the import will never reach, and a
+        // batch query spends slots on rows that are then dropped.
+        $utility_ids = array();
+        if (function_exists('wc_get_page_id')) {
+            foreach (self::WOO_UTILITY_PAGES as $slug) {
+                $page_id = (int) wc_get_page_id($slug);
+                if ($page_id > 0) {
+                    $utility_ids[] = $page_id;
+                }
+            }
+        }
+        // Plugin Check flags post__not_in and tax_query below as slow queries
+        // (WordPress.DB.SlowDBQuery, a VIP guideline). Both warnings stay, on
+        // purpose. This query runs on an admin-initiated import, never on a
+        // visitor request, and the exclusion list is the shop's own WooCommerce
+        // utility pages — a handful of ids. Rewriting it the VIP way means
+        // fetching everything and filtering in PHP, which on a large catalogue
+        // is slower and uses more memory than letting MySQL do it. The
+        // alternative that actually matters — not excluding hidden products at
+        // all — is the bug this clause exists to prevent.
+        if (!empty($utility_ids)) {
+            $args['post__not_in'] = $utility_ids;
+        }
+
+        if (taxonomy_exists('product_visibility')) {
+            $args['tax_query'] = array(
+                array(
+                    'taxonomy' => 'product_visibility',
+                    'field'    => 'slug',
+                    'terms'    => array('exclude-from-search'),
+                    'operator' => 'NOT IN',
+                ),
+            );
+        }
+
+        return $args;
+    }
+
+    /**
+     * One-off removal of records that should never have been in the index.
+     *
+     * is_indexable() only governs what goes out from here on. Anything already
+     * sent stays until something takes it back, and on a site that never
+     * re-imports, that is forever — so this runs once after the upgrade, in
+     * the background, and only where a key is stored. An install that never
+     * connected never sent anything.
+     *
+     * Plain single-shot cron events rather than a queue, deliberately: there
+     * is exactly one pass to make and it must not grow into standing
+     * infrastructure.
+     *
+     * Rate is the point, not throughput. The backend has no bulk delete, and
+     * a client that fired ~70 sequential deletes in a few seconds is already
+     * on record against this API as real load. Twenty per run, a minute
+     * apart, stays far away from that and still finishes a normal site in one
+     * or two passes, because the set is small by nature.
+     */
+    /**
+     * Should the one-off cleanup run on this install?
+     *
+     * Only on a genuine upgrade from a version that did the sending. A stored
+     * version of '0' means this install has no recorded history: a fresh
+     * activation, or a clone whose options arrived in pieces — the WP 7.0
+     * Connectors screen writes the key straight to wp_options via $wpdb, so a
+     * key can exist before this plugin has ever recorded a version. In those
+     * cases the index was never filled from here and every delete would come
+     * back 404, which is exactly the traffic pattern already on record against
+     * this API as real load. No history is therefore read as nothing to take
+     * back, not as "unknown, try anyway".
+     *
+     * Separate from maybe_upgrade() so the rule can be tested without booting
+     * WordPress; the caller still owns the wp_next_scheduled() check, which is
+     * scheduler state rather than a decision.
+     *
+     * @param string $stored_version Value of queryra_plugin_version ('0' if unset)
+     * @param bool   $has_key        Whether an API key is stored
+     * @param bool   $already_done   Whether the cleanup has already finished
+     * @return bool
+     */
+    public static function should_schedule_index_cleanup($stored_version, $has_key, $already_done) {
+        if ($stored_version === '0' || $stored_version === '' || $stored_version === null) {
+            return false;
+        }
+
+        if (!$has_key || $already_done) {
+            return false;
+        }
+
+        return version_compare($stored_version, self::CLEANUP_FROM_BELOW, '<');
+    }
+
+    public function run_index_cleanup() {
+        if (get_option('queryra_index_cleanup_done')) {
+            return;
+        }
+
+        // Nothing ever went out from here, so there is nothing to take back.
+        if (!get_option('queryra_api_key')) {
+            $this->finish_index_cleanup();
+            return;
+        }
+
+        $queue = get_option('queryra_index_cleanup_queue', null);
+
+        if (!is_array($queue)) {
+            $queue = $this->collect_non_indexable_ids();
+            update_option('queryra_index_cleanup_queue', $queue, false);
+        }
+
+        if (empty($queue)) {
+            $this->finish_index_cleanup();
+            return;
+        }
+
+        $batch   = array_splice($queue, 0, self::CLEANUP_BATCH);
+        $removed = (int) get_option('queryra_index_cleanup_removed', 0);
+        $failed  = array();
+
+        foreach ($batch as $post_id) {
+            $response = $this->api->delete_record('wp-' . (int) $post_id);
+
+            if (!is_wp_error($response)) {
+                $removed++;
+                continue;
+            }
+
+            // A 404 is the desired end state, not a failure: the record is not
+            // there. It is not counted as removed either — the number shown to
+            // the owner is the number of records actually taken out.
+            $data = $response->get_error_data();
+            if (is_array($data) && isset($data['status']) && (int) $data['status'] === 404) {
+                continue;
+            }
+
+            $failed[] = $post_id;
+        }
+
+        $passes = (int) get_option('queryra_index_cleanup_passes', 0) + 1;
+        update_option('queryra_index_cleanup_passes', $passes, false);
+        update_option('queryra_index_cleanup_removed', $removed, false);
+
+        // Retry real failures, but only while the run is still young. An API
+        // that is down stays down, and this must not become a job that keeps
+        // rescheduling itself.
+        if (!empty($failed) && $passes < self::CLEANUP_MAX_PASSES) {
+            $queue = array_merge($queue, $failed);
+        } elseif (!empty($failed)) {
+            update_option(
+                'queryra_index_cleanup_failed',
+                (int) get_option('queryra_index_cleanup_failed', 0) + count($failed),
+                false
+            );
+        }
+
+        if (empty($queue) || $passes >= self::CLEANUP_MAX_PASSES) {
+            $this->finish_index_cleanup();
+            return;
+        }
+
+        update_option('queryra_index_cleanup_queue', $queue, false);
+        wp_schedule_single_event(time() + self::CLEANUP_INTERVAL, 'queryra_index_cleanup');
+    }
+
+    /**
+     * The exact set the importer used to send and now does not: published, in
+     * an enabled post type, and excluded by the new rule.
+     *
+     * A named set, not a range sweep — the previous generation of this bug was
+     * a plugin walking an ID range and getting 404 for every call. Two queries
+     * because the condition is a union: WP_Query ANDs has_password with
+     * tax_query, so "password OR hidden" cannot be one query.
+     *
+     * @return int[]
+     */
+    private function collect_non_indexable_ids() {
+        $post_types = get_option('queryra_post_types', array('post', 'page'));
+
+        $common = array(
+            'post_type'      => $post_types,
+            'post_status'    => 'publish',
+            'posts_per_page' => self::CLEANUP_MAX + 1,
+            'fields'         => 'ids',
+            'orderby'        => 'ID',
+            'order'          => 'ASC',
+            'no_found_rows'  => true,
+        );
+
+        $ids = get_posts(array_merge($common, array('has_password' => true)));
+
+        // The same deliberate tax_query warning as above: this runs during
+        // cleanup after an import, and the whole point is to find the products
+        // the shop hides from search so they can be removed from the index.
+        if (taxonomy_exists('product_visibility')) {
+            $hidden = get_posts(array_merge($common, array(
+                'tax_query' => array(
+                    array(
+                        'taxonomy' => 'product_visibility',
+                        'field'    => 'slug',
+                        'terms'    => array('exclude-from-search'),
+                        'operator' => 'IN',
+                    ),
+                ),
+            )));
+            $ids = array_merge($ids, $hidden);
+        }
+
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+
+        // No silent truncation: if a site has more than one pass worth, say so
+        // rather than report a clean finish over a partial job.
+        if (count($ids) > self::CLEANUP_MAX) {
+            update_option('queryra_index_cleanup_capped', count($ids) - self::CLEANUP_MAX, false);
+            $ids = array_slice($ids, 0, self::CLEANUP_MAX);
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Close the run and drop its working state, keeping only the result.
+     */
+    private function finish_index_cleanup() {
+        // The one-off pass took records out of the index — content behind a
+        // password, and products excluded from search — so cached results from
+        // before it may still name them. Immediate for the same reason: this
+        // is the privacy repair itself, and it must not sit behind a throttle
+        // meant for price edits.
+        if ((int) get_option('queryra_index_cleanup_removed', 0) > 0) {
+            self::invalidate_search_cache(true);
+        }
+
+        update_option('queryra_index_cleanup_done', 1, false);
+        delete_option('queryra_index_cleanup_queue');
+        delete_option('queryra_index_cleanup_passes');
+    }
+
+    /**
+     * Turn stored markup into the plain text that should be indexed.
+     *
+     * wp_strip_all_tags() did two things wrong here. It removes a tag without
+     * leaving anything in its place, so "<p>One</p><p>Two</p>" reached the index
+     * as "OneTwo" — one token nobody will ever search for, standing in for two
+     * they might. And it leaves shortcodes alone, so a page built with a builder
+     * sent "[vc_row][vc_column_text]" into the embedding as if it were prose.
+     *
+     * strip_shortcodes() is not the answer to the second: for an enclosing
+     * shortcode it removes the enclosed text as well, which on a page builder is
+     * the content itself. So only the markers go, and only for shortcodes this
+     * site has actually registered — a bracketed word in ordinary prose is left
+     * where it is.
+     *
+     * @param string $html Raw post content, excerpt or product description.
+     * @return string
+     */
+    public static function flatten_content($html) {
+        if (!is_string($html) || $html === '') {
+            return '';
+        }
+
+        // Script and style blocks go with their contents, as before.
+        $text = preg_replace('@<(script|style)[^>]*?>.*?</\1>@si', ' ', $html);
+
+        // Shortcode markers out, their text kept.
+        $tags = (isset($GLOBALS['shortcode_tags']) && is_array($GLOBALS['shortcode_tags']))
+            ? array_keys($GLOBALS['shortcode_tags'])
+            : array();
+
+        if (!empty($tags)) {
+            $names = array();
+            foreach ($tags as $tag) {
+                $names[] = preg_quote((string) $tag, '/');
+            }
+            $text = preg_replace('/\[\/?(?:' . implode('|', $names) . ')\b[^\]]*\]/i', ' ', $text);
+        }
+
+        // A space where each tag was, so a block boundary stays a word boundary.
+        $text = preg_replace('/<[^>]*>/', ' ', $text);
+
+        $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+        // Collapse what is now whitespace, including the non-breaking spaces
+        // entity decoding has just produced.
+        $text = preg_replace('/[\s\x{00A0}]+/u', ' ', $text);
+
+        return trim((string) $text);
+    }
+
     private function build_record($post) {
-        // Get post content (strip HTML tags)
-        $content = wp_strip_all_tags($post->post_content);
+        // Markup, shortcodes and entities out; word boundaries kept.
+        $content = self::flatten_content($post->post_content);
 
         // Get categories and tags as arrays
         $categories_arr = wp_get_post_categories($post->ID, array('fields' => 'names'));
@@ -387,7 +899,7 @@ class Queryra_Sync {
         $description_parts = array();
 
         if (has_excerpt($post->ID)) {
-            $excerpt = wp_strip_all_tags(get_the_excerpt($post->ID));
+            $excerpt = self::flatten_content(get_the_excerpt($post->ID));
             if (!empty($excerpt) && ($content === '' || stripos($content, $excerpt) === false)) {
                 $description_parts[] = $excerpt;
             }
@@ -422,7 +934,7 @@ class Queryra_Sync {
                 // (overlap between long and short description is common in WooCommerce).
                 $short_desc = $product->get_short_description();
                 if (!empty($short_desc)) {
-                    $short_desc_clean = wp_strip_all_tags($short_desc);
+                    $short_desc_clean = self::flatten_content($short_desc);
                     if (!empty($short_desc_clean) && ($content === '' || stripos($content, $short_desc_clean) === false)) {
                         $description_parts[] = $short_desc_clean;
                     }
@@ -621,12 +1133,12 @@ class Queryra_Sync {
 
         // Count published WordPress posts
         $post_types = get_option('queryra_post_types', array('post', 'page'));
-        $wp_query = new WP_Query(array(
+        $wp_query = new WP_Query(array_merge(array(
             'post_type'      => $post_types,
             'post_status'    => 'publish',
             'posts_per_page' => 1,
             'fields'         => 'ids',
-        ));
+        ), self::indexable_query_args()));
         $total_wp_posts = (int) $wp_query->found_posts;
 
         // How many we'll actually send (respect plan limit)
@@ -658,13 +1170,25 @@ class Queryra_Sync {
             wp_send_json_error(array('message' => 'Unauthorized'));
         }
 
+        // Nothing to import into. Answered before the query below runs, and
+        // ahead of the telemetry in the failure branch at the end of this
+        // method: pressing Import on a keyless install used to send one
+        // "API key is required" error event per batch — the exact non-problem
+        // sync_post_on_save() refuses to report. The owner gets a sentence
+        // telling them what to do instead.
+        if (!get_option('queryra_api_key')) {
+            wp_send_json_error(array(
+                'message' => __('Add your Queryra API key in Settings first — there is nowhere to import to yet.', 'queryra-ai-search'),
+            ));
+        }
+
         $offset     = isset($_POST['offset']) ? absint($_POST['offset']) : 0;
         $batch_size = isset($_POST['batch_size']) ? absint($_POST['batch_size']) : 50;
         $batch_size = min($batch_size, 100);
 
         $post_types = get_option('queryra_post_types', array('post', 'page'));
 
-        $post_ids = get_posts(array(
+        $post_ids = get_posts(array_merge(self::indexable_query_args(), array(
             'post_type'      => $post_types,
             'post_status'    => 'publish',
             'posts_per_page' => $batch_size,
@@ -675,7 +1199,7 @@ class Queryra_Sync {
             // posts entirely and sync others twice.
             'orderby'        => array('date' => 'DESC', 'ID' => 'DESC'),
             'fields'         => 'ids',
-        ));
+        )));
 
         if (empty($post_ids)) {
             wp_send_json_success(array(

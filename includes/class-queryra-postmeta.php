@@ -37,6 +37,69 @@ class Queryra_Postmeta {
     const OXYGEN6_TEXT_KEYS    = array('text', 'content', 'label', 'title');
 
     /**
+     * ACF field types whose value is not content, whatever it happens to hold.
+     *
+     * Decided by type rather than by looking at the value, because the two
+     * cannot be told apart by inspection: an internal note and a product
+     * description are both prose. Credentials, addresses and identities are
+     * excluded outright; the rest are references — a file, an image, a link,
+     * another post — where the stored value is a URL or an ID and indexing it
+     * adds noise, not findability.
+     */
+    const ACF_SKIP_TYPES = array(
+        'password', 'email', 'user',
+        'file', 'image', 'gallery',
+        'link', 'url', 'page_link',
+        'post_object', 'relationship',
+    );
+
+    /** ACF field types that hold other fields rather than a value. */
+    const ACF_NESTED_TYPES = array('repeater', 'group', 'flexible_content');
+
+    /**
+     * Meta Box field types whose value is the text itself.
+     *
+     * An allowlist, which is why this path never had the leak the ACF one did:
+     * a type not named here was never read at all.
+     */
+    const METABOX_TEXT_TYPES = array('text', 'textarea', 'wysiwyg', 'heading');
+
+    /**
+     * Meta Box field types whose value is a KEY into a list of options.
+     *
+     * These need translating before they are worth anything: the stored value
+     * is 'mat_merino', while the thing a shopper would type is "Merino wool".
+     * Indexing the key would put a token nobody searches for into the index
+     * and leave the label out, so an unmapped key is skipped rather than
+     * indexed raw.
+     *
+     * Meta Box's own 'checkbox' is a single on/off switch with no labels and
+     * is deliberately not here; the multi-option field is 'checkbox_list'.
+     */
+    const METABOX_OPTION_TYPES = array('select', 'radio', 'checkbox_list');
+
+    /**
+     * Custom Product Tabs for WooCommerce (YIKES) — the one postmeta key the
+     * product page reads.
+     *
+     * Checked against the plugin's own reader: the front end calls
+     * get_post_meta($product_id, 'yikes_woo_products_tabs', true) and nothing
+     * else. A "reusable" tab is COPIED into this key when it is applied to a
+     * product, and rewritten here whenever the shared template is edited, so
+     * this single key already holds everything a visitor can see. There is no
+     * second lookup into the sitewide option to do.
+     */
+    const PRODUCT_TABS_META = 'yikes_woo_products_tabs';
+
+    /**
+     * Ceiling on the tab text taken from one product, all tabs together.
+     *
+     * Tab content is unrestricted WYSIWYG HTML and the number of tabs is not
+     * capped either, so without this one product could dominate its record.
+     */
+    const PRODUCT_TABS_MAX = 20000;
+
+    /**
      * Main entry point. Returns a single string with all visible text
      * extracted from postmeta for the given post.
      */
@@ -71,6 +134,11 @@ class Queryra_Postmeta {
         $metabox = self::extract_metabox($post_id);
         if ($metabox !== '') {
             $parts[] = $metabox;
+        }
+
+        $product_tabs = self::extract_product_tabs($post_id);
+        if ($product_tabs !== '') {
+            $parts[] = $product_tabs;
         }
 
         $combined = implode("\n", $parts);
@@ -214,30 +282,164 @@ class Queryra_Postmeta {
     }
 
     /* ─────────────────────────────────────────────────────────────────
-     * ACF (Advanced Custom Fields) — uses ACF's own get_fields() API
-     * which returns a clean associative array of [field_name => value]
-     * skipping internal _field_* keys. Works with both ACF Free and Pro.
+     * ACF (Advanced Custom Fields) — read by field TYPE, via
+     * get_field_objects(). Works with both ACF Free and Pro.
      *
-     * Field types we index implicitly (via is_visible_text filter):
-     *   - text, textarea, wysiwyg, email, url (when readable)
-     * Field types skipped automatically by the filter:
-     *   - image (URL), file (URL), gallery (array of URLs), date, true_false,
-     *     select option values (usually < 3 chars or numeric), radio, etc.
-     * Nested types (repeater, group, flexible_content) are walked recursively.
+     * This used to call get_fields(), which returns values with no types at
+     * all, and hand the lot to walk_generic_extract(). That collected every
+     * string of three characters or more — so a field holding internal notes,
+     * a contact address or a staff name went to the index beside the product
+     * description, and nothing in the value distinguished them.
+     *
+     * Types in ACF_SKIP_TYPES are dropped; nested containers are walked; and
+     * anything else, including a type this plugin has never heard of, is
+     * indexed. An unknown type is far more likely to be someone's custom text
+     * field than a credential, and the alternative — an allowlist — would
+     * quietly stop indexing content as ACF grows.
      * ───────────────────────────────────────────────────────────────── */
     private static function extract_acf($post_id) {
-        if (!function_exists('get_fields')) {
-            return ''; // ACF not active
+        // Types come from get_field_objects(); get_fields() cannot provide
+        // them. If ACF is too old to offer it, index nothing from ACF rather
+        // than fall back to guessing from values — that guess is the bug.
+        if (!function_exists('get_field_objects')) {
+            return '';
         }
 
-        $values = get_fields($post_id);
-        if (!is_array($values) || empty($values)) {
+        $fields = get_field_objects($post_id);
+        if (!is_array($fields) || empty($fields)) {
             return '';
         }
 
         $texts = array();
-        self::walk_generic_extract($values, $texts);
+
+        foreach ($fields as $field) {
+            self::collect_acf_field($field, $texts);
+        }
+
         return implode("\n", array_filter($texts));
+    }
+
+    /**
+     * Index one ACF field, by type.
+     *
+     * Used for top-level fields and for sub-fields alike, so a repeater
+     * nested in a group obeys exactly the same rule as a field on its own.
+     *
+     * @param array $field  Field object: type, value, and for containers
+     *                      sub_fields / layouts.
+     * @param array $texts  Collected strings, by reference.
+     */
+    private static function collect_acf_field($field, &$texts) {
+        if (!is_array($field) || empty($field['type']) || !is_string($field['type'])) {
+            return;
+        }
+
+        if (in_array($field['type'], self::ACF_SKIP_TYPES, true)) {
+            return;
+        }
+
+        if (in_array($field['type'], self::ACF_NESTED_TYPES, true)) {
+            self::collect_acf_nested($field, $texts);
+            return;
+        }
+
+        if (!isset($field['value'])) {
+            return;
+        }
+
+        // walk_generic_extract() runs array_walk_recursive(), which needs an
+        // array — a plain text field's value is a string.
+        $value = is_array($field['value']) ? $field['value'] : array($field['value']);
+
+        self::walk_generic_extract($value, $texts);
+    }
+
+    /**
+     * Walk a repeater, group or flexible-content field.
+     *
+     * Every value inside a container is reached through its own sub-field
+     * definition, so the type rule applies at every depth. A sub-field whose
+     * definition cannot be found is skipped: an unreadable structure is not an
+     * invitation to go back to guessing from values.
+     *
+     * @param array $field
+     * @param array $texts  By reference.
+     */
+    private static function collect_acf_nested($field, &$texts) {
+        if (!isset($field['value']) || !is_array($field['value']) || empty($field['value'])) {
+            return;
+        }
+
+        // A group is one row of named sub-fields; a repeater and flexible
+        // content are lists of such rows. Normalise so all three walk alike.
+        $rows = ($field['type'] === 'group') ? array($field['value']) : $field['value'];
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $definitions = self::acf_row_definitions($field, $row);
+
+            foreach ($row as $name => $value) {
+                if (!isset($definitions[$name]) || !is_array($definitions[$name])) {
+                    continue;
+                }
+
+                $definition          = $definitions[$name];
+                $definition['value'] = $value;
+
+                self::collect_acf_field($definition, $texts);
+            }
+        }
+    }
+
+    /**
+     * Sub-field definitions that apply to one row of a container.
+     *
+     * Repeaters and groups declare sub_fields once. Flexible content declares
+     * a set per layout, and a row names its layout in acf_fc_layout — so only
+     * that layout's sub-fields apply, and two layouts reusing a name with
+     * different types cannot be confused with one another.
+     *
+     * @param array $field
+     * @param array $row
+     * @return array name => definition
+     */
+    private static function acf_row_definitions($field, $row) {
+        $definitions = array();
+
+        if (!empty($field['sub_fields']) && is_array($field['sub_fields'])) {
+            foreach ($field['sub_fields'] as $sub) {
+                if (is_array($sub) && !empty($sub['name']) && is_string($sub['name'])) {
+                    $definitions[$sub['name']] = $sub;
+                }
+            }
+        }
+
+        if (!empty($field['layouts']) && is_array($field['layouts'])) {
+            $row_layout = isset($row['acf_fc_layout']) && is_string($row['acf_fc_layout'])
+                ? $row['acf_fc_layout']
+                : null;
+
+            foreach ($field['layouts'] as $layout) {
+                if (!is_array($layout) || empty($layout['sub_fields']) || !is_array($layout['sub_fields'])) {
+                    continue;
+                }
+
+                if ($row_layout !== null && isset($layout['name']) && $layout['name'] !== $row_layout) {
+                    continue;
+                }
+
+                foreach ($layout['sub_fields'] as $sub) {
+                    if (is_array($sub) && !empty($sub['name']) && is_string($sub['name'])) {
+                        $definitions[$sub['name']] = $sub;
+                    }
+                }
+            }
+        }
+
+        return $definitions;
     }
 
     /* ─────────────────────────────────────────────────────────────────
@@ -263,8 +465,7 @@ class Queryra_Postmeta {
             return '';
         }
 
-        $text_types = array('text', 'textarea', 'wysiwyg', 'email', 'url', 'heading');
-        $texts      = array();
+        $texts = array();
 
         foreach ($meta_boxes as $meta_box) {
             // Filter to current post type
@@ -278,71 +479,184 @@ class Queryra_Postmeta {
             }
 
             foreach ($meta_box['fields'] as $field) {
-                self::collect_metabox_field($field, $post_id, $text_types, $texts);
+                self::collect_metabox_field($field, $post_id, $texts);
             }
         }
 
         return implode("\n", array_filter($texts));
     }
 
-    private static function collect_metabox_field($field, $post_id, $text_types, &$texts) {
+    private static function collect_metabox_field($field, $post_id, &$texts) {
         if (empty($field['id']) || empty($field['type'])) {
             return;
         }
 
-        $type = $field['type'];
-        $id   = $field['id'];
-
-        // Group: recurse into sub-fields
-        if ($type === 'group' && !empty($field['fields']) && is_array($field['fields'])) {
-            $group_value = rwmb_meta($id, '', $post_id);
+        // Group: read the stored value once, then hand each sub-field to the
+        // same value handler the top level uses. Deciding what a type means in
+        // two places is how the type lists drift apart.
+        if ($field['type'] === 'group' && !empty($field['fields']) && is_array($field['fields'])) {
+            $group_value = rwmb_meta($field['id'], '', $post_id);
             if (!is_array($group_value)) {
                 return;
             }
-            // Clone groups return array of items; single group returns flat array
+
+            // Clone groups return an array of items; a single group returns one flat array.
             $items = (isset($group_value[0]) && is_array($group_value[0])) ? $group_value : array($group_value);
 
             foreach ($items as $item) {
-                if (!is_array($item)) continue;
+                if (!is_array($item)) {
+                    continue;
+                }
                 foreach ($field['fields'] as $subfield) {
-                    if (empty($subfield['id']) || empty($subfield['type'])) continue;
-                    if (!in_array($subfield['type'], $text_types, true)) continue;
-                    if (!isset($item[$subfield['id']])) continue;
-
-                    $value = $item[$subfield['id']];
-                    if (is_string($value)) {
-                        $clean = wp_strip_all_tags($value);
-                        if (self::is_visible_text($clean)) {
-                            $texts[] = $clean;
-                        }
+                    if (empty($subfield['id']) || empty($subfield['type'])) {
+                        continue;
                     }
+                    if (!isset($item[$subfield['id']])) {
+                        continue;
+                    }
+                    self::collect_metabox_value($subfield, $item[$subfield['id']], $texts);
                 }
             }
             return;
         }
 
-        // Text-bearing fields
-        if (!in_array($type, $text_types, true)) {
+        self::collect_metabox_value($field, rwmb_meta($field['id'], '', $post_id), $texts);
+    }
+
+    /**
+     * Index one Meta Box value according to its field's declared type.
+     *
+     * Shared by top-level fields and by group sub-fields, so both obey one
+     * type list rather than two that can drift.
+     *
+     * @param array $field  Field definition (type, and options for choice fields)
+     * @param mixed $value  Stored value: a string, or an array for cloned and
+     *                      multi-choice fields
+     * @param array $texts  By reference
+     */
+    private static function collect_metabox_value($field, $value, &$texts) {
+        $type = $field['type'];
+
+        if (in_array($type, self::METABOX_OPTION_TYPES, true)) {
+            self::collect_metabox_options($field, $value, $texts);
             return;
         }
 
-        $value = rwmb_meta($id, '', $post_id);
+        if (!in_array($type, self::METABOX_TEXT_TYPES, true)) {
+            return;
+        }
 
-        if (is_string($value)) {
-            $clean = wp_strip_all_tags($value);
+        // Cloneable fields return an array of values.
+        foreach ((is_array($value) ? $value : array($value)) as $single) {
+            if (!is_string($single)) {
+                continue;
+            }
+            $clean = wp_strip_all_tags($single);
             if (self::is_visible_text($clean)) {
                 $texts[] = $clean;
             }
-        } elseif (is_array($value)) {
-            // Cloneable text fields return an array of values
-            foreach ($value as $v) {
-                if (!is_string($v)) continue;
-                $clean = wp_strip_all_tags($v);
-                if (self::is_visible_text($clean)) {
-                    $texts[] = $clean;
-                }
+        }
+    }
+
+    /**
+     * Index the LABELS a choice field's stored keys stand for.
+     *
+     * The stored value is a key; the label is the words a shopper would
+     * actually type. A key with no matching label is skipped rather than
+     * indexed as it stands — putting 'mat_merino' in the index helps nobody
+     * and crowds out the text that would.
+     *
+     * @param array $field
+     * @param mixed $value  One key, or an array of keys
+     * @param array $texts  By reference
+     */
+    private static function collect_metabox_options($field, $value, &$texts) {
+        if (empty($field['options']) || !is_array($field['options'])) {
+            return;
+        }
+
+        foreach ((is_array($value) ? $value : array($value)) as $key) {
+            if (!is_string($key) && !is_int($key)) {
+                continue;
+            }
+            if (!isset($field['options'][$key]) || !is_string($field['options'][$key])) {
+                continue;
+            }
+
+            $clean = wp_strip_all_tags($field['options'][$key]);
+            if (self::is_visible_text($clean)) {
+                $texts[] = $clean;
             }
         }
+    }
+
+    /* ─────────────────────────────────────────────────────────────────
+     * Custom Product Tabs for WooCommerce (YIKES, ~80k installs) — extra
+     * product tabs such as specification, sizing or care instructions.
+     *
+     * Neither WooCommerce search nor Queryra up to 1.5.6 could see this text.
+     * ───────────────────────────────────────────────────────────────── */
+
+    private static function extract_product_tabs($post_id) {
+        // Plugin inactive means the tabs are not rendered either, so the text
+        // is not something a visitor could have found. Leave it out.
+        if (!class_exists('YIKES_Custom_Product_Tabs')) {
+            return '';
+        }
+
+        $raw = get_post_meta($post_id, self::PRODUCT_TABS_META, true);
+
+        // Some installs hold the array as a serialized string, so the single
+        // unserialize get_post_meta() does is not enough; the owning plugin
+        // guards against the same thing. allowed_classes is false, so no
+        // object is ever built out of stored data.
+        if (is_string($raw) && is_serialized($raw)) {
+            // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- allowed_classes => false; safer than core's maybe_unserialize(), which omits it.
+            $raw = unserialize(trim($raw), array('allowed_classes' => false));
+        }
+
+        if (empty($raw) || !is_array($raw)) {
+            return '';
+        }
+
+        $texts = array();
+
+        foreach ($raw as $tab) {
+            if (!is_array($tab)) {
+                continue;
+            }
+
+            // The front end skips a tab with an empty title outright, content
+            // and all. Indexing it would put text in the record that nobody
+            // can reach on the page.
+            $title = isset($tab['title']) ? trim(wp_strip_all_tags((string) $tab['title'])) : '';
+            if ($title === '') {
+                continue;
+            }
+
+            $texts[] = $title;
+
+            if (empty($tab['content']) || !is_string($tab['content'])) {
+                continue;
+            }
+
+            // Content is echoed through the_content, so shortcodes run and the
+            // visitor sees their output. flatten_content() drops the markers
+            // and keeps the inner text, which is as close as we get at sync
+            // time without rendering the page.
+            $content = Queryra_Sync::flatten_content(wp_unslash($tab['content']));
+            if ($content !== '') {
+                $texts[] = $content;
+            }
+        }
+
+        $out = trim(implode("\n", $texts));
+
+        if (mb_strlen($out) > self::PRODUCT_TABS_MAX) {
+            $out = trim(mb_substr($out, 0, self::PRODUCT_TABS_MAX));
+        }
+
+        return $out;
     }
 
     /* ─────────────────────────────────────────────────────────────────

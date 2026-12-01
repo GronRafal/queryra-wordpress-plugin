@@ -20,7 +20,10 @@ jQuery(document).ready(function($) {
         $pluginRow = $('tr[data-slug="' + slug + '"]');
     }
 
-    // If found, attach click handler to deactivate link
+    // If found, attach click handler to deactivate link. If the row is NOT
+    // found (network admin, or a row re-rendered by another plugin), the survey
+    // simply does not attach and WordPress deactivates normally. Deliberately
+    // silent: this runs on every plugins.php load.
     if ($pluginRow.length > 0) {
         var $deactivateLink = $pluginRow.find('.deactivate a');
 
@@ -30,12 +33,7 @@ jQuery(document).ready(function($) {
                 deactivateLink = $(this).attr('href');
                 modal.fadeIn(200);
             });
-            console.log('Queryra: Deactivation survey attached successfully');
         }
-    } else {
-        // Debug info
-        console.log('Queryra: Could not find plugin row');
-        console.log('Looking for:', pluginPath);
     }
 
     // One shared textarea: reveal it and swap the prompt to match the chosen
@@ -51,7 +49,9 @@ jQuery(document).ready(function($) {
         }
 
         $wrap.addClass('active');
-        $('#queryra-deactivation-details').focus();
+        // .trigger('focus'), not .focus(): the shorthand is deprecated and
+        // jQuery Migrate 3.6 (WordPress 7.2) logs a console warning for it.
+        $('#queryra-deactivation-details').trigger('focus');
 
         // Enable submit button
         $('#queryra-deactivation-submit').prop('disabled', false);

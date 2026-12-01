@@ -110,6 +110,8 @@ rsync -av --delete \
     --exclude='vendor' \
     --exclude='.DS_Store' \
     --exclude='.claude' \
+    --exclude='tests' \
+    --exclude='.distignore' \
     "$PLUGIN_DIR/" "$SVN_DIR/trunk/"
 
 # Restore readme.txt (WordPress.org needs it)

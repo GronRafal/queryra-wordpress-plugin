@@ -16,6 +16,73 @@ class Queryra_Search_Integration {
      */
     const API_FAILURES_OPTION = 'queryra_api_failures';
 
+    /** When the most recent failure happened, so old ones can be forgotten. */
+    const API_FAILURES_AT_OPTION = 'queryra_api_failures_at';
+
+    /**
+     * When a WordPress search first ran on the front end of this site.
+     *
+     * The plugin had no way to tell "nobody has searched" from "the theme never
+     * goes through WordPress search" — a theme with its own AJAX box, an Elementor
+     * or Woodmart live search, FiboSearch — because both look identical from here:
+     * nothing arrives. Everything else the install records is about searches that
+     * REACHED the API, so all of it is zero in either case.
+     *
+     * One write in the lifetime of an install, guarded by its own absence, so the
+     * cost on a site that has already recorded it is a single option read per
+     * search. Deliberately not a counter: a counter means a write per search on
+     * the front end, which is the one place this plugin will not spend a write.
+     */
+    const SEARCH_SEEN_OPTION = 'queryra_search_seen';
+
+    /**
+     * How long a failure keeps counting towards a longer retry window.
+     *
+     * The counter only ever reset on a success, so it had no sense of time at
+     * all: four slow calls spread over four weeks reached the same fourth step
+     * as four in a row, and switched AI search off site-wide for six hours.
+     * A failure older than this is no longer evidence of anything.
+     */
+    const FAILURE_MEMORY = DAY_IN_SECONDS;
+
+    /**
+     * How long an in-flight marker stands if the request that set it dies.
+     *
+     * Longer than the search timeout, so a live call is never mistaken for a
+     * dead one, and short enough that a crashed request costs one term a few
+     * seconds of fallback rather than minutes.
+     */
+    const INFLIGHT_SECONDS = 15;
+
+    /**
+     * How long the second request waits for the first one's answer, and how
+     * often it looks.
+     *
+     * Falling back immediately was the wrong trade. The two requests are
+     * usually a theme's own search AJAX and the form submission behind it, and
+     * the one that renders the results page is often the second — so giving up
+     * there showed the visitor WordPress results while the answer was a second
+     * away. Waiting costs a worker for up to three seconds; the alternative
+     * cost a paid search and a worse page.
+     */
+    const INFLIGHT_POLL_MS = 200;
+    const INFLIGHT_WAIT_MS = 3000;
+
+    /**
+     * How long one search's ranked set stays available for its own later pages.
+     *
+     * WordPress paginates the list of IDs we hand it, so every page of a search
+     * has to be a slice of the SAME list. With result caching switched off each
+     * page asked the API again, and a ranking that came back even slightly
+     * different meant page two repeated entries from page one or dropped them
+     * entirely — and a visitor paging past the end got a 404.
+     *
+     * Long enough to read a page and click Next, short enough that it is not
+     * caching by the back door: with caching off this set is only ever read for
+     * page two onwards, never for a new search.
+     */
+    const PAGINATION_TTL = 600;
+
     /**
      * API client
      */
@@ -25,6 +92,24 @@ class Queryra_Search_Integration {
      * Cache duration in seconds
      */
     private $cache_duration;
+
+    /**
+     * Filter dimensions that are not taxonomy slugs.
+     *
+     * Categories, tags and brands reach the index in their own record fields
+     * whichever taxonomy fed them, so they are filtered by one name rather
+     * than per slug. Taxonomies are allowed separately, behind a tax_ prefix.
+     */
+    const BUILTIN_FILTER_DIMENSIONS = array('type', 'category', 'tag', 'brand');
+
+    /**
+     * Most filter dimensions one search may carry.
+     *
+     * Each distinct combination of dimensions and values is its own cache key
+     * and therefore its own paid search. A real search form sends one or two;
+     * anything near this number is not a shopper.
+     */
+    const MAX_REQUEST_FILTERS = 10;
 
     /**
      * Constructor
@@ -37,6 +122,13 @@ class Queryra_Search_Integration {
 
         // Override WordPress search with Queryra
         add_action('pre_get_posts', array($this, 'override_search'));
+
+        // Last, on purpose. Another plugin's post__not_in is invisible at the
+        // priority override_search() runs at, and WP_Query silently ignores
+        // post__not_in once post__in is set — so a site hiding content that way
+        // lost the exclusion the moment Queryra was switched on. Running at the
+        // end of the hook means whatever anyone else asked for is already there.
+        add_action('pre_get_posts', array($this, 'subtract_post_not_in'), PHP_INT_MAX);
 
         // When AI search has produced post__in IDs, nullify the SQL search
         // WHERE clause so WordPress does not narrow results by literal LIKE
@@ -52,7 +144,12 @@ class Queryra_Search_Integration {
         add_action('wp_head', array($this, 'output_site_schema'), 21);
 
         // Fingerprint header on search responses (detection tools, AEO)
-        add_action('send_headers', array($this, 'output_search_header'));
+        // template_redirect, not send_headers: send_headers runs before the
+        // main query, so at that point nobody knows yet whether Queryra will
+        // answer this search. template_redirect runs after the query and still
+        // before any output, so the header can tell the truth and still be a
+        // header.
+        add_action('template_redirect', array($this, 'output_search_header'));
     }
 
     /**
@@ -82,7 +179,10 @@ class Queryra_Search_Integration {
             '@type'       => 'Service',
             'name'        => 'AI Semantic Search',
             'serviceType' => 'Site Search',
-            'description' => 'AI-powered semantic search. Users can search using natural language — describe needs in full sentences, ask questions, use intent. The AI understands meaning, price filters, and brand exclusions.',
+            // Brand exclusions used to be promised here. This text is published on the
+            // customer's own site, in their structured data, so a claim made here
+            // is theirs to answer for — and that one was measured and did not hold.
+            'description' => 'AI-powered semantic search. Users can search using natural language — describe needs in full sentences, ask questions, use intent. The AI understands meaning and price constraints.',
             'areaServed'  => array(
                 '@type' => 'WebSite',
                 'url'   => $home,
@@ -124,10 +224,9 @@ class Queryra_Search_Integration {
      * provider. Helps LLMs and crawlers attribute the search engine.
      */
     public function output_search_schema() {
-        if (!is_search()) {
-            return;
-        }
-        if (get_option('queryra_ai_search') !== '1' || !get_option('queryra_api_key')) {
+        // Same rule as the header: describe this page as a Queryra search only
+        // when Queryra answered it.
+        if (!self::ai_answered_this_query()) {
             return;
         }
         if (get_option('queryra_output_schema', '1') !== '1') {
@@ -177,10 +276,7 @@ class Queryra_Search_Integration {
      * Send X-Search-Engine header on search results pages.
      */
     public function output_search_header() {
-        if (!is_search()) {
-            return;
-        }
-        if (get_option('queryra_ai_search') !== '1' || !get_option('queryra_api_key')) {
+        if (!self::ai_answered_this_query()) {
             return;
         }
         if (get_option('queryra_output_schema', '1') !== '1') {
@@ -190,6 +286,53 @@ class Queryra_Search_Integration {
             return;
         }
         header('X-Search-Engine: Queryra-AI/' . QUERYRA_VERSION);
+    }
+
+    /**
+     * Did Queryra actually answer the search being rendered?
+     *
+     * The header and the search-page structured data used to go out on
+     * configuration alone — a key is set, the plugin is on — so they announced
+     * Queryra whenever it was merely installed. On a shut window, a spent
+     * allowance, an API that failed, or a search with no matches, WordPress
+     * answered and the page still said Queryra had. override_search() already
+     * marks the query it has taken over; that mark is the honest signal.
+     *
+     * @return bool
+     */
+    private static function ai_answered_this_query() {
+        if (!is_search()) {
+            return false;
+        }
+
+        global $wp_query;
+
+        return ($wp_query instanceof WP_Query) && (bool) $wp_query->get('queryra_ai_used');
+    }
+
+    /**
+     * Is this site actually serving AI search right now?
+     *
+     * Two conditions, and both have to hold for a visitor's search to reach
+     * Queryra at all: the owner switched it on, and there is a key to ask
+     * with. The switch can be ticked with no key — nothing in the panel stops
+     * that — and without the second half every visitor search on such a site
+     * went the long way round: build the request, get WP_Error('no_api_key')
+     * back from the client, then run the failure branch, which reports
+     * telemetry and arms the outage cache. An unconfigured plugin is not a
+     * malfunction, so it bails before the failure reporting, exactly as
+     * Queryra_Sync::sync_post_on_save() does.
+     *
+     * Public and static because it is also the honest answer to a different
+     * question: may /llms.txt tell an AI crawler that this site has semantic
+     * search? Same predicate, one definition — so the claim in the file and
+     * the code that would have to make it true cannot drift apart.
+     *
+     * @return bool
+     */
+    public static function ai_search_is_live() {
+        return get_option('queryra_ai_search', '0') === '1'
+            && (bool) get_option('queryra_api_key');
     }
 
     /**
@@ -214,12 +357,30 @@ class Queryra_Search_Integration {
             return;
         }
 
-        $search_term = $query->get('s');
+        // wp_unslash, because WordPress adds slashes to request data and never
+        // takes them off the query var. Without it a shopper searching for
+        // Levi's sent Levi\'s to the API, and the backslash both changed the
+        // query and became part of the cache key — so the same search could not
+        // even reuse its own cached answer.
+        $search_term = wp_unslash($query->get('s'));
 
-        // Check if AI search is enabled in settings
-        $ai_enabled = get_option('queryra_ai_search', '0');
-        if ($ai_enabled !== '1') {
-            return; // AI search disabled, use WordPress default
+        // A visitor searched through WordPress. Recorded HERE, above every
+        // condition below it, because the question this answers is "did anyone use
+        // the WordPress search box at all" — and the interesting case is precisely
+        // the site where the answer is yes and nothing below ever runs, because the
+        // switch is off or the index is empty. Placing it after any of those checks
+        // would make it answer a different question.
+        //
+        // Written once ever. On an install that has already recorded it this costs
+        // one option read per search and nothing else; the option is autoload=false
+        // and nothing on the front end reads it again.
+        if ($search_term !== '' && !get_option(self::SEARCH_SEEN_OPTION)) {
+            update_option(self::SEARCH_SEEN_OPTION, time(), false);
+        }
+
+        // Switched on AND connected, or WordPress handles this search.
+        if (!self::ai_search_is_live()) {
+            return;
         }
 
         // Empty search term - let WordPress handle
@@ -247,17 +408,28 @@ class Queryra_Search_Integration {
         // too — external object caches don't keep transients in wp_options, so
         // the admin's SQL cleanup can't reach them; bumping the version orphans
         // every old entry instead.
-        $cache_version = (int) get_option('queryra_cache_version', 1);
-        $cache_seed    = $cache_version . '|' . $search_term;
+        $cache_parts = array($search_term);
         if (!empty($filters)) {
             // Only appended when filters are present, so existing cached
             // (unfiltered) searches keep their keys and are not invalidated.
-            $cache_seed .= '|' . wp_json_encode($filters);
+            $cache_parts[] = wp_json_encode($filters);
         }
-        $cache_key = 'queryra_search_' . md5($cache_seed);
+        $cache_key = self::search_cache_key($cache_parts);
+
+        // Which page of this search is being asked for. Page one is a new
+        // search; anything beyond it is a continuation of one already made, and
+        // must be served from the same ranked list or it is not the same search.
+        $paged = max(1, (int) $query->get('paged'));
 
         // Check cache FIRST - even if stale, it's better than SQL
         $cached_ids = get_transient($cache_key);
+
+        // Caching off means "ask again for every new search", not "let page two
+        // belong to a different search than page one". So the stored set is
+        // ignored on page one and honoured after it.
+        if ($this->cache_duration === 0 && $paged === 1 && is_array($cached_ids)) {
+            $cached_ids = false;
+        }
 
         // Cached "no results" marker (empty array): this term was asked
         // recently and the API had nothing — fall back to WordPress search
@@ -267,41 +439,28 @@ class Queryra_Search_Integration {
             return;
         }
 
-        // SMART STRATEGY for FREE plan:
-        // If window closed BUT we have cache → use cache (even if stale)
-        // Better to show AI results from cache than fallback to SQL
-        if ($stats && isset($stats['plan']) && $stats['plan'] === 'free' && $status) {
-            $window_closed = false;
+        // Another request is already asking for this exact term and nothing is
+        // cached yet. Wait for its answer instead of falling back — see
+        // INFLIGHT_WAIT_MS for why waiting is the better trade here.
+        if (!$cached_ids && get_transient($cache_key . '_inflight')) {
+            $waited = $this->wait_for_inflight_result($cache_key);
 
-            // Check if window is closed
-            if (isset($status['available']) && $status['available'] === false) {
-                $window_closed = true;
-            } elseif (isset($status['minutes_until_open']) && $status['minutes_until_open'] > 2) {
-                $window_closed = true;
+            if ($waited === null) {
+                return; // No answer arrived, or the other request found nothing.
             }
 
-            // If window closed BUT we have cache → use it!
-            if ($window_closed && $cached_ids && count($cached_ids) > 0) {
-                // Don't fetch from API, just use cache below
-            } elseif ($window_closed && !$cached_ids) {
-                // No cache available, must fallback to SQL
-                return;
-            }
+            $cached_ids = $waited;
+        }
+
+        // Window shut: a cached answer, even a stale one, beats falling back to
+        // keyword search — so only give up when there is nothing cached.
+        if (self::window_closed($status) && !$cached_ids) {
+            return;
         }
 
         // If no cache, fetch from API
         if (!$cached_ids) {
-            // Check if we should skip API call (FREE plan window closed)
-            $skip_api = false;
-
-            if ($stats && isset($stats['plan']) && $stats['plan'] === 'free' && $status) {
-                if ((isset($status['available']) && $status['available'] === false) ||
-                    (isset($status['minutes_until_open']) && $status['minutes_until_open'] > 2)) {
-                    $skip_api = true;
-                }
-            }
-
-            if ($skip_api) {
+            if (self::window_closed($status)) {
                 return; // Fallback to WordPress search
             }
 
@@ -315,8 +474,44 @@ class Queryra_Search_Integration {
                 return;
             }
 
+            // One call per term, not one per concurrent visitor. Nothing is
+            // cached until the answer comes back, so two requests arriving
+            // inside the same round-trip — a theme's search AJAX and the form
+            // submission behind it, two tabs, two visitors on a term that just
+            // went out in a newsletter — each paid for the same search. This
+            // marker is what the waiter above watches for.
+            //
+            // A marker, not a mutex, and deliberately so: WordPress has no
+            // cross-request lock that works without a persistent object cache,
+            // and add_option() reads before it writes. The gap this leaves is
+            // the microseconds between reading and setting it, against a round
+            // trip of up to eight seconds — so it catches what costs money
+            // without raw SQL or an object-cache dependency. The key keeps the
+            // queryra_search_ prefix so "Clear cache" reaches it too.
+            $inflight_key = $cache_key . '_inflight';
+            set_transient($inflight_key, 1, self::INFLIGHT_SECONDS);
+
             // Fetch all matching results from API (API filters by relevance threshold)
-            $results = $this->api->search($search_term, 999, $filters);
+            // Did this search arrive from the live-search dropdown's last row?
+            // Only the one literal value is recognised and only that value is
+            // forwarded; the parameter comes from the address bar, so treating
+            // it as data to pass through would be forwarding a stranger's text.
+            //
+            // Plugin Check warns twice here with
+            // WordPress.Security.NonceVerification.Recommended, and those
+            // warnings stay — same reason as the $_GET['tab'] read in
+            // Queryra_Notices. This is a visitor's own search URL, not a form
+            // submission: there is nothing to verify, a visitor cannot carry a
+            // nonce, and the value is compared against a literal rather than
+            // used.
+            $from_live_row = (isset($_GET['source']) && $_GET['source'] === 'live') ? 'live' : '';
+
+            $results = $this->api->search($search_term, 999, $filters, $from_live_row);
+
+            // Released here, before any branch below returns, so no exit path
+            // can leave the marker standing and no waiter is left watching a
+            // call that already finished.
+            delete_transient($inflight_key);
 
             // If API fails or returns error, fallback to WordPress search
             if (is_wp_error($results)) {
@@ -331,12 +526,21 @@ class Queryra_Search_Integration {
                 // backoff and all. Nothing failed loudly enough to notice. The
                 // setup wizard has always read this field; search reads it now too,
                 // and the codes live in one list on Queryra_API.
+                $error_body = isset($error_data['data']) ? $error_data['data'] : null;
+
+                // The nested block, when the API sent one. It carries the
+                // reopen hints, which the top-level 429 shape does not, so the
+                // status write below still depends on it.
                 $error_info = (isset($error_data['data']['errors']['api_error'][0]) && is_array($error_data['data']['errors']['api_error'][0]))
                     ? $error_data['data']['errors']['api_error'][0]
                     : array();
-                $api_error_code = isset($error_info['error']) ? (string) $error_info['error'] : '';
 
-                $is_plan_limit = in_array($api_error_code, Queryra_API::PLAN_LIMIT_ERROR_CODES, true);
+                // Both shapes, one reader. The monthly allowance refusal puts
+                // its code at the top level of the body, so the old nested-only
+                // read filed it as an outage.
+                $api_error_code = Queryra_API::error_code($error_body);
+
+                $is_plan_limit = Queryra_API::is_plan_limit($error_body);
 
                 if ($is_plan_limit) {
                     if (!empty($error_info)) {
@@ -381,8 +585,9 @@ class Queryra_Search_Integration {
                 // the failed call. The window widens with each consecutive
                 // failure, which also rate-limits the error telemetry above.
                 if (!$is_plan_limit) {
-                    $failures = (int) get_option(self::API_FAILURES_OPTION, 0) + 1;
+                    $failures = self::next_failure_count();
                     update_option(self::API_FAILURES_OPTION, $failures, false);
+                    update_option(self::API_FAILURES_AT_OPTION, time(), false);
                     set_transient('queryra_api_down', 1, $this->api_backoff_seconds($failures));
                 }
 
@@ -395,6 +600,7 @@ class Queryra_Search_Integration {
             // is no reason to write an option each time.
             if ((int) get_option(self::API_FAILURES_OPTION, 0) !== 0) {
                 update_option(self::API_FAILURES_OPTION, 0, false);
+                delete_option(self::API_FAILURES_AT_OPTION);
             }
 
             if (empty($results['results'])) {
@@ -418,10 +624,14 @@ class Queryra_Search_Integration {
                 }
             }
 
-            // Track first search (only once per installation)
+            // Track first search (only once per installation). The marker is
+            // written only if the event left the site: it is a permanent
+            // option, so burning it on a held-back event would suppress the
+            // first search for the lifetime of the install.
             if (!get_option('queryra_first_search_tracked')) {
-                Queryra_Analytics::track('first_search');
-                update_option('queryra_first_search_tracked', true, false);
+                if (Queryra_Analytics::track('first_search')) {
+                    update_option('queryra_first_search_tracked', true, false);
+                }
             }
 
             // Results contained no WordPress records ("wp-" prefix) — treat
@@ -441,8 +651,12 @@ class Queryra_Search_Integration {
             } elseif ($this->cache_duration > 0) {
                 // Normal cache duration
                 set_transient($cache_key, $all_ids, $this->cache_duration);
+            } else {
+                // Caching is off, but the pages of this one search still have to
+                // agree with each other. Kept briefly and, per the read above,
+                // only ever used from page two onwards.
+                set_transient($cache_key, $all_ids, self::PAGINATION_TTL);
             }
-            // cache_duration === 0 means disabled, don't cache
 
             $cached_ids = $all_ids;
         }
@@ -516,6 +730,198 @@ class Queryra_Search_Integration {
      * @param int $failures Consecutive failures, including the one just seen.
      * @return int Seconds to suppress further calls.
      */
+    /**
+     * Wait for another request's answer to this term to land in the cache.
+     *
+     * Polls rather than blocks, because there is nothing to block on: the
+     * answer arrives as a transient written by a different PHP process. Each
+     * of the four ways out matters —
+     *
+     *  - a non-empty list is the answer, and the point of waiting;
+     *  - an empty list is the other request's "nothing matched" marker, which
+     *    is a real answer and a reason to stop;
+     *  - the marker disappearing means that request has finished without
+     *    leaving one, so it failed and nothing more is coming;
+     *  - queryra_api_down means the API is being backed off, so no answer will
+     *    arrive however long we wait.
+     *
+     * Without those three early exits this would sit out the full window on
+     * every failure, turning one request's outage into three seconds of
+     * latency for everyone searching the same thing.
+     *
+     * @param string $cache_key
+     * @return array|null The cached ID list, or null if none is coming.
+     */
+    /**
+     * Drop this request's memory of one transient, so the next read hits the
+     * database.
+     *
+     * Three entries, because a transient can live in three places depending on
+     * the host: the option row's own cache entry, the `notoptions` list that
+     * records which option names were absent, and the `transient` group used
+     * when a persistent object cache is installed.
+     *
+     * @param string $key Transient key, without the _transient_ prefix.
+     */
+    private static function forget_cached_option($key) {
+        wp_cache_delete('_transient_' . $key, 'options');
+        wp_cache_delete('_transient_timeout_' . $key, 'options');
+        wp_cache_delete($key, 'transient');
+
+        // Take OUR names out of the notoptions list rather than dropping the
+        // list. With a persistent object cache that list is shared by the whole
+        // site, and deleting it — twice per poll, up to fifteen polls — made
+        // every other request re-query MySQL for each option it looks up and
+        // does not find, for as long as it took to rebuild.
+        $notoptions = wp_cache_get('notoptions', 'options');
+
+        if (!is_array($notoptions)) {
+            return;
+        }
+
+        $changed = false;
+
+        foreach (array('_transient_' . $key, '_transient_timeout_' . $key) as $name) {
+            if (isset($notoptions[$name])) {
+                unset($notoptions[$name]);
+                $changed = true;
+            }
+        }
+
+        if ($changed) {
+            wp_cache_set('notoptions', $notoptions, 'options');
+        }
+    }
+
+    private function wait_for_inflight_result($cache_key) {
+        $inflight_key = $cache_key . '_inflight';
+        $attempts     = (int) ceil(self::INFLIGHT_WAIT_MS / self::INFLIGHT_POLL_MS);
+
+        for ($attempt = 0; $attempt < $attempts; $attempt++) {
+            usleep(self::INFLIGHT_POLL_MS * 1000);
+
+            // Forget what this request already believes about these two
+            // options before looking again. WordPress remembers a miss for the
+            // rest of the request — the option name goes into `notoptions` —
+            // so polling without this reads the same absence every time and
+            // never sees the answer another process has since written. The
+            // wait then always runs its full length and falls back anyway,
+            // which is worse than not waiting at all.
+            self::forget_cached_option($cache_key);
+            self::forget_cached_option($inflight_key);
+
+            $cached = get_transient($cache_key);
+
+            if (is_array($cached)) {
+                return count($cached) > 0 ? $cached : null;
+            }
+
+            if (!get_transient($inflight_key)) {
+                return null;
+            }
+
+            if (get_transient('queryra_api_down')) {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Honour post__not_in, which WP_Query drops once post__in is set.
+     *
+     * Core has an elseif: with a non-empty post__in, post__not_in is not
+     * applied at all. So every site using the pre_get_posts + post__not_in
+     * pattern to hide content — the snippet MemberPress publishes among them —
+     * quietly lost that protection when Queryra took the query over. The
+     * content was still gated at render time, but the owner's expectation was
+     * broken, and we broke it.
+     *
+     * Subtracting here rather than in override_search() is the whole point:
+     * plugins that add post__not_in may run after us, and at the default
+     * priority their list does not exist yet.
+     *
+     * @param WP_Query $query
+     */
+    public function subtract_post_not_in($query) {
+        if (!$query->get('queryra_ai_used')) {
+            return;
+        }
+
+        $excluded = $query->get('post__not_in');
+        if (empty($excluded) || !is_array($excluded)) {
+            return;
+        }
+
+        $ids = (array) $query->get('post__in');
+        if (empty($ids)) {
+            return;
+        }
+
+        $kept = array_values(array_diff($ids, array_map('intval', $excluded)));
+        if (count($kept) === count($ids)) {
+            return; // nothing of ours was on their list
+        }
+
+        // Fail closed, exactly as the queryra_result_ids filter does: an empty
+        // post__in means "no restriction" to WP_Query, which would show the
+        // whole site to someone who asked for less.
+        $query->set('post__in', empty($kept) ? array(0) : $kept);
+    }
+
+    /**
+     * Has the API said this account's search window is shut?
+     *
+     * Both callers used to ask "is this the free plan?" first, and the free plan
+     * no longer exists — so the condition was quietly false everywhere and a
+     * closed window on any other plan was ignored. The account name was never
+     * the right question: the API answers `available` for every plan, so that
+     * answer is what gets read.
+     *
+     * Silence means open. A missing `available` key is the API not raising the
+     * subject, and turning that into "closed" would switch search off for
+     * everyone the moment a payload changed shape.
+     *
+     * @param mixed $status Decoded /api/v1/status payload, or anything else.
+     * @return bool
+     */
+    public static function window_closed($status) {
+        if (!is_array($status)) {
+            return false;
+        }
+
+        if (array_key_exists('available', $status) && false === $status['available']) {
+            return true;
+        }
+
+        if (isset($status['minutes_until_open']) && (int) $status['minutes_until_open'] > 2) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * The failure count to record now, forgetting failures that are too old.
+     *
+     * Without this the count was a lifetime total. A site with one slow call a
+     * week eventually reached the longest step and stayed there, so a healthy
+     * site behaved like one in an outage: six hours of no AI search after a
+     * single blip, because three unrelated blips had been remembered since.
+     *
+     * @return int
+     */
+    private static function next_failure_count() {
+        $last = (int) get_option(self::API_FAILURES_AT_OPTION, 0);
+
+        if ($last > 0 && (time() - $last) > self::FAILURE_MEMORY) {
+            return 1;
+        }
+
+        return (int) get_option(self::API_FAILURES_OPTION, 0) + 1;
+    }
+
     private function api_backoff_seconds($failures) {
         if ($failures >= 4) {
             return 6 * HOUR_IN_SECONDS;
@@ -544,6 +950,7 @@ class Queryra_Search_Integration {
      */
     private function get_request_filters() {
         $filters = array();
+        $allowed = self::allowed_filter_dimensions();
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only front-end search; same trust level as the core 's' query var
         foreach ($_GET as $raw_key => $raw_value) {
@@ -558,11 +965,90 @@ class Queryra_Search_Integration {
             if ($dimension === '' || $value === '') {
                 continue;
             }
+
+            // A dimension this site does not index cannot match anything, but
+            // it does make a new cache key and therefore a new paid search —
+            // so an invented parameter used to be a free way to multiply
+            // somebody's bill. The API still owns the vocabulary; this only
+            // declines to forward what was never sent to it in the first place.
+            if (!in_array($dimension, $allowed, true)) {
+                continue;
+            }
+
             $filters[$dimension] = $value;
         }
 
         ksort($filters);
+
+        // No silent truncation: say what was dropped and why. The logger
+        // lives on the main plugin class, not this one.
+        if (count($filters) > self::MAX_REQUEST_FILTERS) {
+            if (class_exists('Queryra_Search')) {
+                Queryra_Search::log(sprintf(
+                    'get_request_filters — %d dimensions requested, forwarding the first %d',
+                    count($filters),
+                    self::MAX_REQUEST_FILTERS
+                ));
+            }
+            $filters = array_slice($filters, 0, self::MAX_REQUEST_FILTERS, true);
+        }
+
         return $filters;
+    }
+
+    /**
+     * Filter dimensions this site actually sends to the index.
+     *
+     * Derived from what is indexed rather than from a list kept by hand, so it
+     * follows the site: register a taxonomy and its dimension becomes usable,
+     * stop indexing a post type and its taxonomies drop out. This is the same
+     * set the Search filters card in the admin documents, which is what makes
+     * the card's copy-and-paste examples trustworthy.
+     *
+     * @return string[]
+     */
+    public static function allowed_filter_dimensions() {
+        $allowed = self::BUILTIN_FILTER_DIMENSIONS;
+
+        if (class_exists('Queryra_Sync')) {
+            $post_types = get_option('queryra_post_types', array('post', 'page'));
+            if (!is_array($post_types) || empty($post_types)) {
+                $post_types = array('post');
+            }
+
+            foreach (array_keys(Queryra_Sync::get_indexed_taxonomies($post_types)) as $slug) {
+                $allowed[] = 'tax_' . $slug;
+            }
+        }
+
+        return $allowed;
+    }
+
+    /**
+     * Cache key for an API search, in the one format "Clear cache" can reach.
+     *
+     * Both halves of that button depend on this shape: it bumps
+     * queryra_cache_version, which is folded in here, and it deletes
+     * _transient_queryra_search_% rows, which is why the prefix is fixed. Any
+     * caller that caches a search must come through here or its entries
+     * survive a cache clear.
+     *
+     * @param array $parts Distinguishing values — a term, a limit, a caller.
+     * @return string
+     */
+    public static function search_cache_key($parts) {
+        $version = (int) get_option('queryra_cache_version', 1);
+
+        return 'queryra_search_' . md5($version . '|' . implode('|', (array) $parts));
+    }
+
+    /**
+     * Configured search cache lifetime in seconds: 0 disabled, -1 forever.
+     *
+     * @return int
+     */
+    public static function search_cache_ttl() {
+        return (int) get_option('queryra_cache_duration', DAY_IN_SECONDS);
     }
 
     /**

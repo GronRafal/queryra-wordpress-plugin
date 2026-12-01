@@ -28,17 +28,98 @@ class Queryra_Analytics {
     const RECENT_ERRORS_MAX = 10;
 
     /**
-     * Track an event
+     * When this install first had a working API key. Absent = never had one.
      *
-     * @param string $event Event name
-     * @param array  $meta  Optional event-specific metadata (HTTP status,
-     *                      batch info, error text, etc.). Sanitised payload
-     *                      kept under 2 KB to stay non-disruptive.
+     * A timestamp rather than a flag so the backend question "how long did
+     * this install take to connect" stays answerable later, and because a
+     * timestamp reads as a fact where a bare 1 reads as a setting.
+     *
+     * Deliberately NOT derived from the current validation state on every
+     * call: queryra_api_key_validation is overwritten with 'error' by any
+     * later failure and deleted outright when the key is cleared, so a live
+     * read would silence an install exactly when its key stopped working —
+     * the moment its errors matter most. This latches once and stays.
      */
-    public static function track($event, $meta = array()) {
-        // Check opt-out
+    const CONNECTED_OPTION = 'queryra_key_connected_at';
+
+    /**
+     * Record that a key just validated, once.
+     *
+     * Called from the success branch of the key validation rather than
+     * inferred later, so the latch is set by the event it describes.
+     */
+    public static function mark_connected() {
+        if (!get_option(self::CONNECTED_OPTION)) {
+            update_option(self::CONNECTED_OPTION, time(), false);
+        }
+    }
+
+    /**
+     * Has this install ever had a working API key?
+     *
+     * Public because a one-shot event has to ask BEFORE it spends its marker.
+     * maybe_send_activation_event() deletes its flag before sending, to stop
+     * two concurrent requests both firing the event; asking here first is what
+     * turns a suppressed activation into a DEFERRED one instead of a lost one.
+     *
+     * The second branch is the upgrade path, and it needs no migration: an
+     * install that is already connected has a stored successful validation, so
+     * the first call latches from it. An install whose key is currently broken
+     * re-latches on its next successful validation, which the lazy validator
+     * runs on an admin page load.
+     *
+     * @return bool
+     */
+    public static function install_is_connected() {
+        if (get_option(self::CONNECTED_OPTION)) {
+            return true;
+        }
+
+        $validation = get_option('queryra_api_key_validation');
+        if (is_array($validation)
+            && isset($validation['level'])
+            && $validation['level'] === 'success'
+        ) {
+            self::mark_connected();
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Track an event.
+     *
+     * @param string $event          Event name.
+     * @param array  $meta           Optional event-specific metadata (HTTP
+     *                               status, batch info, error text, etc.).
+     *                               Sanitised payload kept under 2 KB to stay
+     *                               non-disruptive.
+     * @param bool   $user_initiated The person filled something in and
+     *                               submitted it. Only the site-profile ANSWER
+     *                               and the deactivation survey answer pass
+     *                               true; everything else is automatic and
+     *                               waits for a working key.
+     * @return bool Whether the request was dispatched.
+     */
+    public static function track($event, $meta = array(), $user_initiated = false) {
+        // Check opt-out. First, and ahead of the connection gate, because it
+        // is the stronger statement: it stops the two user-sent events too.
         if (defined('QUERYRA_DISABLE_ANALYTICS') && QUERYRA_DISABLE_ANALYTICS) {
-            return;
+            return false;
+        }
+
+        // Nothing automatic leaves an install that has never had a working
+        // key. $user_initiated marks the events a person typed and submitted
+        // — the site-profile ANSWER and the deactivation survey answer — which
+        // go out whatever the key state is, because the person sending them
+        // asked for that. A site-profile SKIP is not one of them: declining to
+        // answer is not a submission.
+        //
+        // Placed above get_instance_id() on purpose: an install that sends
+        // nothing never mints an install id either.
+        if (!$user_initiated && !self::install_is_connected()) {
+            return false;
         }
 
         // Build payload
@@ -93,6 +174,11 @@ class Queryra_Analytics {
             'timeout'  => 5,
             'blocking' => false,
         ));
+
+        // "Dispatched", not "delivered" — the request is non-blocking, so
+        // nothing here can know more than that. It is enough for the one
+        // question a caller has: may I now spend my one-shot marker?
+        return true;
     }
 
     /**
@@ -166,8 +252,26 @@ class Queryra_Analytics {
         }
 
         // Anything else keeps its sentence, minus whatever names a machine.
-        // Paths are treated as identifying too: a directory layout describes
-        // the host as surely as its address does.
+        // Paths go first, and go out whole. A directory layout describes the
+        // host as surely as its address does: /home/<account>/ carries the
+        // hosting account name, a container path carries the stack, and a
+        // backup filename can carry more than either. Running before the host
+        // rule also matters — '.../class-queryra-api.php' ends in something
+        // that looks exactly like a domain, so the host rule alone would eat
+        // the filename and leave the whole directory tree standing.
+        // A URL keeps its route: every slash in '//host/v1/search' follows a
+        // ':' or a word character, so the lookbehind skips it, and the host
+        // part is handled below.
+        $text = preg_replace('#(?<![\w:/])/(?:[\w.\-]+(?: [\w.\-]+)*/)+[\w.\-]*#', '[path]', $text);
+        $text = preg_replace('#\b[A-Za-z]:\\\\(?:[\w.\-]+\\\\)*[\w.\-]*#', '[path]', $text);
+        // A directory name may hold spaces ("/Users/jane/My Site/..."), so a
+        // segment may too — but only one space at a time and only when another
+        // segment follows it, which is what keeps the match from running on
+        // into the prose after the path ("/var/log/x.log and nothing else").
+        // The sweep below is the backstop: the relative form has no leading
+        // slash to match on, and it finishes anything the rules above cut
+        // short.
+        $text = preg_replace('#\b(?:wp-content|wp-includes|wp-admin|public_html|htdocs)/[\w.\-/]*#', '[path]', $text);
         $text = preg_replace('/\b\d{1,3}(?:\.\d{1,3}){3}\b/', '[ip]', $text);
         $text = preg_replace('/\b(?:[0-9a-f]{1,4}:){2,}(?::|[0-9a-f]{1,4})\b/i', '[ip]', $text);
         $text = preg_replace('/(resolve host:\s*)\S+/i', '$1[host]', $text);
@@ -267,7 +371,15 @@ class Queryra_Analytics {
      *
      * @return string local|staging|production
      */
-    private static function detect_environment() {
+    /**
+     * Public since 1.5.6, read-only and still network-free.
+     *
+     * The dashboard widget needs it to stay quiet on a copy running on someone's
+     * laptop, where "nothing has searched your site" says only that the site has no
+     * visitors yet. Copying the pattern list into a second class instead would be
+     * two lists to keep in step, which is how the two record counters drifted apart.
+     */
+    public static function detect_environment() {
         $site_url = site_url();
 
         // Local indicators
@@ -360,6 +472,15 @@ class Queryra_Analytics {
      * Skips types that are not registered (a plugin providing a CPT may be
      * inactive while the type is still listed in the option) so a stale
      * selection cannot inflate the number.
+     *
+     * Counts the WordPress way, with wp_count_posts(): every published row of
+     * the enabled types. That is deliberate here — telemetry asks how much
+     * content the site has, not how much of it the import would send. Do not
+     * confuse this with Queryra_Sync::count_indexable(), which answers the
+     * second question (it drops password-protected posts, WooCommerce's working
+     * pages and products hidden from search) and is what the admin screens and
+     * the setup wizard show. The two names are the same on purpose only in the
+     * sense that both count content; they are not interchangeable.
      *
      * @return int
      */

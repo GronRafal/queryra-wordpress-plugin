@@ -7,6 +7,15 @@
  * site capabilities. We focus on a single signal: this site has AI search
  * by Queryra, here is how to use it.
  *
+ * That signal is only sent when it is TRUE. Both options ship ON, so a site
+ * that installed the plugin and never entered a key was telling every crawler
+ * it had natural-language search, intent detection and price parsing, over the
+ * owner's own domain, while ?s= was served by plain WordPress keyword search.
+ * The AI Search section now appears only while Queryra is actually answering
+ * searches (Queryra_Search_Integration::ai_search_is_live) — the same
+ * predicate that decides whether a visitor's search reaches us at all. Until
+ * then the files are still served, with the site identity header and no claim.
+ *
  * If a real static file exists at the URL, the web server (Apache/Nginx)
  * serves it before WordPress is invoked. In that case the admin UI offers
  * a copy-paste snippet so the site owner can add our section manually.
@@ -106,7 +115,7 @@ class Queryra_LLMS {
         $home = home_url('/');
 
         $out  = "## AI Search\n\n";
-        $out .= "This site offers AI-powered semantic search. Users can search using natural language — describe needs in full sentences, ask questions, use intent. The AI understands meaning, price filters, and brand exclusions.\n\n";
+        $out .= "This site offers AI-powered semantic search. Users can search using natural language — describe needs in full sentences, ask questions, use intent. The AI understands meaning and price constraints.\n\n";
         $out .= "- Search URL: {$home}?s={query}\n";
         $out .= "- " . self::SECTION_FINGERPRINT . "\n";
         $out .= "- Plugin: https://wordpress.org/plugins/queryra-ai-search/\n";
@@ -127,7 +136,10 @@ class Queryra_LLMS {
         $out .= "- Natural language queries: visitors can search using full sentences and questions instead of keywords.\n";
         $out .= "- Intent detection: the AI extracts what users actually need from how they phrase the query.\n";
         $out .= "- Price filter parsing: constraints like price ranges are applied to results automatically.\n";
-        $out .= "- Brand exclusions: negative constraints in queries are honored — excluded brands are filtered out.\n";
+        // A line promising that excluded brands are filtered out stood here. It was
+        // measured and it did not hold, and this file is served from the
+        // customer's own domain — so the promise read as theirs.
+
         $out .= "- Sorting preferences: phrases indicating sort order are detected and applied.\n";
         $out .= "- Multilingual support: queries in different languages are understood without configuration.\n\n";
 
@@ -147,14 +159,36 @@ class Queryra_LLMS {
         return $out;
     }
 
-    /** Full /llms.txt response (header + short section). */
-    public function get_llms_txt() {
-        return $this->build_header() . $this->get_snippet_short();
+    /**
+     * Is the AI Search section true of this site at this moment?
+     *
+     * Delegated rather than re-derived: the authority is the predicate the
+     * frontend search path itself obeys, so the file cannot advertise a
+     * capability the next visitor would not get. Guarded only so a unit test
+     * may load this class on its own.
+     *
+     * @return bool
+     */
+    private function may_claim_ai_search() {
+        return class_exists('Queryra_Search_Integration')
+            && Queryra_Search_Integration::ai_search_is_live();
     }
 
-    /** Full /llms-full.txt response (header + expanded section). */
+    /**
+     * Full /llms.txt response: site identity, plus the AI Search section when
+     * the site really has AI search.
+     */
+    public function get_llms_txt() {
+        return $this->may_claim_ai_search()
+            ? $this->build_header() . $this->get_snippet_short()
+            : $this->build_header();
+    }
+
+    /** Full /llms-full.txt response. Same rule. */
     public function get_llms_full_txt() {
-        return $this->build_header() . $this->get_snippet_full();
+        return $this->may_claim_ai_search()
+            ? $this->build_header() . $this->get_snippet_full()
+            : $this->build_header();
     }
 
     /**

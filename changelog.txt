@@ -1,30 +1,141 @@
 *** Queryra – AI Semantic Search Changelog ***
 
-2026-09-17 - version 1.5.6
-* Fixed (important): the `queryra/semantic-search` ability was never registered
+2026-12-01 - version 1.5.6
+* Fixed (important) - the Setup Wizard ended by telling you AI search was ready
+  when it was not. Its last step said "Setup Complete! ... AI-powered search is
+  ready to use." without ever looking at the switch, and the switch ships off -
+  so on a new install that sentence was wrong for everybody who read it, at the
+  one moment they were about to stop reading and go back to the shop. The step
+  now ends on what is actually left: "Your content is indexed. One last step:
+  turn on AI search for your visitors.", with a button that does it. Click it
+  and the step says setup is complete, because by then it is. Leave it and the
+  wizard no longer claims otherwise - the dashboard takes the message from
+  there. The two earlier states are unchanged: with nothing imported, or nothing
+  indexed yet, the step still says so and offers no button, because turning AI
+  search on would not put a single record in front of a visitor.
+* Fixed - saving the Content, WooCommerce or Cache tab could switch AI search
+  back on after you had turned it off. All five tabs wrote into one settings
+  group, so each had to carry the other tabs' values in hidden fields - and a
+  tab opened before you changed the switch submitted the value from before the
+  change. Each tab now saves only the settings it shows, and the switch can only
+  be changed from the Settings tab or from the buttons that ask you to.
+* Added - a notice when your shop is set up and AI search is still switched off.
+  The plugin ships with the switch off and nothing turns it on by itself, so a
+  shop that skipped the button at the end of the wizard can finish importing,
+  finish indexing, and still hand every visitor plain WordPress keyword search
+  without anything saying so. You now get one line about it on the dashboard, on
+  the Plugins page and at the top of Queryra's own screen, with a button that
+  turns AI search on where you stand. Dismiss it and it stays away for a month;
+  turn the switch on and it goes for good. It never appears alongside another
+  Queryra message, and a problem with your API key always comes first.
+* Added - the WordPress dashboard now says when search is not actually running.
+  Until now the only screen that told you your catalogue was not indexed was the
+  right-hand column of Queryra's own page - and after setting the plugin up by
+  hand there is no reason to go there. The Queryra widget on the dashboard now
+  carries one line about it: nothing imported yet, records waiting to be
+  indexed, part of the catalogue missing from the index, or nothing reaching
+  Queryra for a month. One line at a time, never more, always the thing to do
+  first; each one can be dismissed and goes away by itself once it stops being
+  true. It costs no extra request: it reads the figures the widget already has.
+* Fixed - the Sync tab showed a full green bar reading "0 / 0 (100%)" when
+  nothing had been imported, so the first screen after a setup that had not
+  finished said it had. An empty index now reads 0%.
+* Fixed - Search History announced "All searches returned results" on a shop
+  where nothing had been searched at all.
+* Fixed - when the API did not answer, the Queryra screen dropped the whole
+  status card, so you could not see whether your catalogue was indexed at the
+  one moment you most wanted to know. The last known figures now stay on screen.
+* Added - Live Search: instant product suggestions as customers type, matched
+  inside the shop's own WooCommerce catalogue. Off by default; one switch on the
+  new Queryra -> Live Search tab. It works with no Queryra API key, because the
+  suggestions never leave the site: they are matched by WooCommerce's own Store
+  API, cost nothing and count against no search allowance. With a key connected
+  and AI search switched on, the last row of the dropdown hands the query to AI
+  search - and it says so only when a search would really reach Queryra, so the
+  row reads "Search" rather than "Search with AI" during an outage, a shut plan
+  window or a spent allowance. Products hidden from search and products behind a
+  password stay out of the suggestions. Keyboard, screen-reader roles and a
+  phone layout are part of the first version. For themes that render no search
+  field of their own - several block themes render none on the home or shop page
+  - the [queryra_search] shortcode places one. With the switch off, a shop's
+  pages carry nothing new at all: no script, no stylesheet, no hook.
+* Fixed (important) - the `queryra/semantic-search` ability was never registered
   with the WordPress Abilities API, on any version. Its category was declared as
   "queryra/search", and WordPress requires a category slug to be lowercase
-  letters, numbers and dashes only — so the category was refused, and with it
+  letters, numbers and dashes only - so the category was refused, and with it
   every ability assigned to it. WordPress reported both refusals through
   _doing_it_wrong(), which stays silent unless WP_DEBUG is enabled, so the
   feature appeared to do nothing at all rather than to fail. The category is now
   "queryra-search" and the ability registers as documented; the ability name
   itself is unchanged, so anything written against `queryra/semantic-search`
-  works as published. Reported by Enkhbat, who found it while connecting
-  Queryra to an MCP client through the Abilities API and supplied the
-  environment detail that made it reproducible in minutes.
-* Changed: the description an AI agent reads for that ability now says when to
-  use Queryra and when not to, rather than listing features. It sits in the
-  registry next to the site's own search with nothing to tell the two apart, so
-  it now names the case it is for — wording that does not appear in the content,
-  a synonym, a misspelling, a question asked in another language — and says
-  plainly that only indexed content is searchable, so an agent reports a result
-  it could not find rather than declaring the thing does not exist. The claim
-  about excluding brands, which nothing measured supports, is gone.
-* Security: outbound API requests now use WordPress's validated HTTP
-  functions (hardening).
-* Privacy: diagnostic error reports no longer include host names,
-  IP addresses or port numbers.
+  keeps working.
+* Fixed (important) - a spent monthly search allowance was filed as an outage.
+  The refusal arrives with the API's own error code, and the plugin read that
+  code at one nesting depth only, so the monthly limit - which reports it at the
+  top level of the response - was never recognised. Every search then cost an
+  error report and armed the retry backoff, which could keep AI search off for
+  up to six hours after four failures. A plan limit is now told apart from a
+  malfunction wherever the API puts its code.
+* Fixed (important) - the API key is no longer part of the request address. It
+  travels in an X-Queryra-Key header, so it stops being recorded by web-server
+  access logs, APM transaction names and anything else that stores URLs. The API
+  accepts both forms, so older versions keep working; a site whose host strips
+  unknown headers can force the old behaviour from wp-config.php.
+* Fixed - the API key field could be left holding something that is not a key. A
+  credential screen that writes its own masked display back into storage -
+  WordPress 7.0's Connectors screen does exactly that, with raw $wpdb - left a
+  row of bullets in the option, which was then sent on every call and refused
+  every time, with nothing on screen to explain it.
+* Fixed - a redirect from the API is now an error rather than an empty answer.
+  Nothing follows it, so a misconfigured redirect cannot hand the key to another
+  host, and a redirect can no longer be mistaken for "no results" - which used
+  to reset the failure counter and cache an empty answer for five minutes.
+* Fixed - a 2xx response that is not JSON (a host error page, a firewall block
+  page, a captive portal) was accepted as a successful connection, so a key the
+  API had never seen could be stored as valid.
+* Fixed - the authoritative API-key notice on WordPress 7.0's Connectors screen
+  now actually appears. It had never rendered on any released WordPress: the
+  screen was recognised by four screen ids and a page=connectors address, and
+  core serves that screen from wp-admin/options-connectors.php, whose screen id
+  is "options-connectors" and whose address carries no page= argument at all.
+  Measured on a live WordPress 7.2 site and confirmed in the 7.0, 7.1 and 7.2
+  sources alike. This matters because the React Connectors screen hides the
+  standard notice area and shows a "connected" toast whatever the key's real
+  state, so a refused key looked accepted there. The four earlier ids are kept
+  in case the screen moves again.
+* Changed (privacy) - nothing automatic leaves an install that has never had a
+  working API key. Activation, deactivation and setup milestones used to be
+  reported from installs that had never connected, and such an install also
+  minted an anonymous instance id it had no use for. The deactivation form and
+  the setup questions are unchanged: the user sends those, deliberately.
+* Changed (privacy) - error reports no longer carry file paths. Host names, IP
+  addresses and ports were already removed; paths are now removed too, and the
+  readme no longer claims otherwise.
+* Changed - /llms.txt and /llms-full.txt no longer tell AI crawlers that a site
+  has AI search unless it really does: a key is connected and the switch is on.
+  A fresh install used to advertise semantic search from the moment it was
+  activated, while visitors were getting ordinary WordPress search.
+* Changed - the dashboard widget names the date the search allowance renews when
+  the API supplies it, instead of saying "this month". The allowance period runs
+  from the account's registration date, so a calendar month was a claim the
+  plugin could not back up.
+* Changed - importing and front-end search stop early on a site with no API key,
+  instead of building a request that cannot succeed and then reporting its
+  failure as an error.
+* Changed - the description AI agents read for the search ability explains when
+  to use Queryra and when the built-in WordPress search is the better tool, and
+  states that only indexed content is searchable, so an agent reports what it
+  could not find rather than concluding the content does not exist.
+* Removed - an undocumented test parameter that could force the API key notice
+  to show an error; it only ever worked for a signed-in administrator on the
+  Connectors screen, and nothing in the plugin used it.
+* Security - outbound API requests use WordPress's validated HTTP functions
+  (hardening).
+* Privacy - diagnostic error reports no longer include host names, IP addresses
+  or port numbers.
+* Note - the 1.4.0 entry below describes the key field as partially masked with
+  click-to-edit. That was true of 1.4.0; this release changes it, as described
+  above. Past entries are left as they were published.
 
 2026-08-19 - version 1.5.5
 * Fixed: a site that used up its monthly search allowance was treated as
@@ -155,9 +266,11 @@
 
 2026-07-11 - version 1.5.0
 * Fixed (critical): the WordPress 7.0 Connectors status notice no longer
-  runs on every wp-admin page. It now renders ONLY on the Connectors screen
-  and reads the API-key status server-side from the stored validation
-  result. The previous build injected a script on every admin page
+  runs on every wp-admin page. It was meant to render ONLY on the Connectors
+  screen, reading the API-key status server-side from the stored validation
+  result - but the screen match in this build named ids that no released
+  WordPress uses, so from 1.5.0 until 1.5.6 it rendered on no screen at all
+  (corrected in 1.5.6). The previous build injected a script on every admin page
   (including the post editor) that repeatedly polled a REST endpoint — on
   rate-limited / managed hosts (nginx limits, Cloudflare, mod_security)
   this could trigger an HTTP 429 cascade and break admin assets (jQuery,

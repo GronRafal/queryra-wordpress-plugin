@@ -87,7 +87,7 @@ class Queryra_Admin {
      * Add admin menu
      */
     public function add_admin_menu() {
-        add_menu_page(
+        $hook = add_menu_page(
             'Queryra Search',
             'Queryra',
             'manage_options',
@@ -96,79 +96,372 @@ class Queryra_Admin {
             'dashicons-search',
             80
         );
+
+        // Prime the API snapshot BEFORE admin-header.php runs, because that is where
+        // admin_notices fires — earlier than this page's own callback. Without it the
+        // notice renderer would read the previous page view's data and could stand a
+        // stale line above a panel saying the opposite. The 60-second transient makes
+        // the callback's own call free, so notice and panel read one payload.
+        if ($hook) {
+            add_action('load-' . $hook, array($this, 'prime_api_snapshot'));
+        }
+    }
+
+    /** Fill the snapshot so admin_notices and the panel agree within one request. */
+    public function prime_api_snapshot() {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+        if (get_option('queryra_api_key', '') !== '') {
+            $this->api_snapshot();
+        }
+    }
+
+    /**
+     * Fetch, or reuse, the admin-side API snapshot.
+     *
+     * Also the one place that ingests server notices from these two responses, including
+     * from a WP_Error body — which is what makes a message deliverable during the very
+     * condition it reports, rather than only when the API answers 200.
+     *
+     * @return array array('stats' => mixed, 'status' => mixed, 'error' => bool)
+     */
+    public function api_snapshot() {
+        // A save is the one moment the screen must show the consequence of
+        // what the owner just did, so it always refetches.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- presence check only, no value is used
+        $force_fresh = isset($_GET['settings-updated']);
+
+        $cached = $force_fresh ? false : get_transient(self::ADMIN_API_SNAPSHOT_KEY);
+
+        if (is_array($cached)) {
+            // Never ingest from a cache hit: rendering reads the OPTION, not this
+            // transient, so re-ingesting here is what would walk a dismissal back.
+            return array(
+                'stats'  => isset($cached['stats']) ? $cached['stats'] : null,
+                'status' => isset($cached['status']) ? $cached['status'] : null,
+                'error'  => !empty($cached['error']),
+            );
+        }
+
+        $stats     = null;
+        $status    = null;
+        $api_error = false;
+
+        $api = new Queryra_API();
+
+        // 10s timeout rather than the default 30: this runs on a page
+        // view, and a slow API must not hold the screen for a minute.
+        $stats_response = $api->get_stats(10);
+        // is_array(), not !is_wp_error(): is_wp_error(null) is false, so an
+        // unreadable HTTP 200 used to be written straight over the cached stats
+        // — the very thing the comment in the else branch says cannot happen.
+        // The front end's pre-flight reads this option, and an empty one makes
+        // every visitor search look like "nothing is indexed".
+        if (is_array($stats_response)) {
+            $stats = $stats_response;
+            // Save to DB for search integration to use
+            update_option('queryra_cached_stats', $stats, false);
+            if (class_exists('Queryra_Notices')) {
+                Queryra_Notices::ingest($stats_response, 'stats');
+            }
+        } else {
+            // Keep the last-known-good cached value. The frontend search
+            // path relies on queryra_cached_stats/status for its
+            // pre-flight checks — wiping them on a transient admin-side
+            // failure would make every search fire doomed API calls.
+            $api_error = true;
+            if (class_exists('Queryra_Notices')) {
+                Queryra_Notices::ingest_from_error($stats_response, 'stats');
+            }
+        }
+
+        $status_response = $api->get_status(10);
+        // is_array(), not just !is_wp_error(): an unparseable HTTP 200 decodes to null,
+        // and is_wp_error(null) is false, so null used to be written over a perfectly
+        // good cached status — while the stats branch above kept its last good value.
+        // The frontend pre-flight reads this option.
+        if (is_array($status_response)) {
+            // Convert UTC time to WordPress timezone for display
+            $status = $this->convert_status_to_wp_timezone($status_response);
+            // Save to DB for search integration to use
+            update_option('queryra_cached_status', $status, false);
+            if (class_exists('Queryra_Notices')) {
+                Queryra_Notices::ingest($status_response, 'status');
+            }
+        } else {
+            $api_error = true;
+            if (is_wp_error($status_response) && class_exists('Queryra_Notices')) {
+                Queryra_Notices::ingest_from_error($status_response, 'status');
+            }
+        }
+
+        set_transient(
+            self::ADMIN_API_SNAPSHOT_KEY,
+            array('stats' => $stats, 'status' => $status, 'error' => $api_error),
+            $api_error ? self::ADMIN_API_ERROR_CACHE_SECONDS : self::ADMIN_API_CACHE_SECONDS
+        );
+
+        return array('stats' => $stats, 'status' => $status, 'error' => $api_error);
+    }
+
+    /**
+     * One settings group per tab, holding only what that tab actually edits.
+     *
+     * There used to be a single group with every option in it. options.php
+     * writes NULL for every option registered in the submitted group that is
+     * missing from $_POST, so each tab had to re-post all the others as hidden
+     * fields or saving one tab would wipe the rest. That workaround is the
+     * mechanism behind a whole family of faults: it silently zeroed the cache
+     * duration (healed by the 1.5.1 migration), it put the production API key
+     * into the HTML of three tabs that have nothing to do with it, and it made
+     * the Auto Import checkbox impossible to switch off, because the hidden
+     * copy of the current value was submitted after the unchecked box.
+     *
+     * With one group per tab, an option absent from $_POST is simply not in
+     * that group, so nothing touches it and no hidden copies are needed. The
+     * remaining hidden inputs are a different thing and stay: a value="0"
+     * companion so an unchecked box can submit a value, and the post-types
+     * composition, where two tabs each edit part of one array.
+     *
+     * queryra_post_types is in two groups on purpose — the Content tab edits
+     * the list, the WooCommerce tab edits the product entry in it, and each
+     * submits the whole array. queryra_api_url is in NO group, deliberately:
+     * see register_settings().
+     */
+    /** The group owning the API key — the one tab allowed to clear it. */
+    const GENERAL_SETTINGS_GROUP = 'queryra_settings_general';
+
+    /** Share of the monthly search allowance that turns the panel's note amber. */
+    const SEARCH_USAGE_WARN_PERCENT = 80;
+
+    /**
+     * How long one fetch of stats and status serves the admin screen.
+     *
+     * Both endpoints were called on every single page view, so moving between
+     * five tabs was ten calls, and a slow API made each click wait for two of
+     * them. A minute is short enough that the card still answers "what is true
+     * now" and long enough that reading the screen is not a stream of traffic.
+     */
+    const ADMIN_API_CACHE_SECONDS = 60;
+
+    /** Shorter, so a recovered API shows as recovered quickly. */
+    const ADMIN_API_ERROR_CACHE_SECONDS = 15;
+
+    /** Where that one fetch is kept. */
+    const ADMIN_API_SNAPSHOT_KEY = 'queryra_admin_api_snapshot';
+
+    const SETTINGS_GROUPS = array(
+        self::GENERAL_SETTINGS_GROUP => array(
+            'queryra_api_key',
+            'queryra_ai_search',
+            'queryra_output_schema',
+            'queryra_powered_by',
+            'queryra_generate_llms_txt',
+            'queryra_generate_llms_full_txt',
+        ),
+        'queryra_settings_content' => array(
+            'queryra_post_types',
+            'queryra_auto_sync',
+        ),
+        'queryra_settings_woocommerce' => array(
+            'queryra_post_types',
+        ),
+        'queryra_settings_cache' => array(
+            'queryra_cache_duration',
+        ),
+        // Live Search owns its tab, so it owns its group. Registering it in
+        // queryra_settings_general instead would mean every save of the
+        // Settings tab writes NULL over it — the shape of fault that zeroed
+        // queryra_cache_duration until the 1.5.1 migration.
+        'queryra_settings_live_search' => array(
+            'queryra_live_search',
+            // The dropdown's three visible texts. Same tab, same form, so the
+            // same group: an option registered in a group no form submits is
+            // never saved, and one registered in another tab's group is nulled
+            // out by options.php when that tab is saved.
+            'queryra_ls_text_ai',
+            'queryra_ls_text_plain',
+            'queryra_ls_text_none',
+        ),
+    );
+
+    /**
+     * Was an empty API key submitted deliberately, from the tab that owns it?
+     *
+     * Every other empty write stays blocked. The guard exists because more
+     * than one credential screen writes a masked display straight back to
+     * storage, and because a shared settings group used to make options.php
+     * null out fields that were merely on another tab. Neither of those ever
+     * arrives as a submission of THIS form with the key field present and
+     * empty, so that one shape can be allowed through — which is what makes
+     * "disconnect this site" possible at all.
+     *
+     * The nonce and capability are re-checked here rather than trusted from
+     * the caller, so the rule holds wherever the filter happens to run.
+     *
+     * @return bool
+     */
+    public static function is_deliberate_key_clear() {
+        // Absent is not the same as empty: absent means another form.
+        if (!isset($_POST['queryra_api_key'])) {
+            return false;
+        }
+
+        $page = isset($_POST['option_page'])
+            ? sanitize_text_field(wp_unslash($_POST['option_page']))
+            : '';
+
+        if ($page !== self::GENERAL_SETTINGS_GROUP) {
+            return false;
+        }
+
+        if (!current_user_can('manage_options')) {
+            return false;
+        }
+
+        $nonce = isset($_POST['_wpnonce'])
+            ? sanitize_text_field(wp_unslash($_POST['_wpnonce']))
+            : '';
+
+        // Checked in a condition rather than cast and returned, because Plugin
+        // Check reads the cast form as an unchecked call
+        // (PluginCheck.Security.VerifyNonce). The result is identical for every
+        // input: wp_verify_nonce() answers 1, 2 or false. check_admin_referer()
+        // is not an option here — it exits, and this method's whole job is to
+        // answer a question for its caller.
+        if (!wp_verify_nonce($nonce, self::GENERAL_SETTINGS_GROUP . '-options')) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
      * Register settings
+     *
+     * queryra_api_url is intentionally absent. No field on any tab edits it:
+     * it is created with a default on activation and read by the API client,
+     * and the only reason it appeared in four forms was the shared-group
+     * workaround above. Leaving it out of every group means options.php can
+     * never write it, which also closes the settings screen as a way to point
+     * the plugin's outgoing requests somewhere else. Code that needs to change
+     * it can still call update_option() directly.
      */
     public function register_settings() {
-        register_setting('queryra_settings', 'queryra_api_key', array(
-            'type' => 'string',
-            'sanitize_callback' => 'sanitize_text_field',
-            'default' => ''
-        ));
-        register_setting('queryra_settings', 'queryra_api_url', array(
-            'type' => 'string',
-            'sanitize_callback' => 'esc_url_raw',
-            'default' => 'https://queryra.com/api/v1'
-        ));
-        register_setting('queryra_settings', 'queryra_auto_sync', array(
-            'type' => 'boolean',
-            'sanitize_callback' => 'rest_sanitize_boolean',
-            'default' => true
-        ));
-        register_setting('queryra_settings', 'queryra_ai_search', array(
-            'type' => 'boolean',
-            'sanitize_callback' => 'rest_sanitize_boolean',
-            'default' => false
-        ));
-        register_setting('queryra_settings', 'queryra_post_types', array(
-            'type' => 'array',
-            'sanitize_callback' => array($this, 'sanitize_post_types'),
-            'default' => array('post', 'page')
-        ));
-        register_setting('queryra_settings', 'queryra_cache_duration', array(
-            'type' => 'integer',
-            'sanitize_callback' => array($this, 'sanitize_cache_duration'),
-            'default' => 86400
-        ));
-        // AI Discoverability — enabled by default so the plugin earns
-        // attribution from LLMs (ChatGPT, Perplexity, Claude) out of the box.
-        register_setting('queryra_settings', 'queryra_generate_llms_txt', array(
-            'type' => 'boolean',
-            'sanitize_callback' => 'rest_sanitize_boolean',
-            'default' => true
-        ));
-        register_setting('queryra_settings', 'queryra_generate_llms_full_txt', array(
-            'type' => 'boolean',
-            'sanitize_callback' => 'rest_sanitize_boolean',
-            'default' => true
-        ));
-        register_setting('queryra_settings', 'queryra_output_schema', array(
-            'type' => 'boolean',
-            'sanitize_callback' => 'rest_sanitize_boolean',
-            'default' => true
-        ));
-        // "Powered by Queryra" credit link inside the structured data.
-        // OFF by default per WP.org Guideline 10 (credit links must be opt-in
-        // and default to not show). Stored as '1'/'' so a missing option =
-        // disabled — no upgrade migration needed for existing installs.
-        register_setting('queryra_settings', 'queryra_powered_by', array(
-            'type' => 'boolean',
-            'sanitize_callback' => 'rest_sanitize_boolean',
-            'default' => false
-        ));
+        foreach (self::SETTINGS_GROUPS as $group => $options) {
+            foreach ($options as $option) {
+                register_setting($group, $option, $this->setting_args($option));
+            }
+        }
+    }
+
+    /**
+     * Type, sanitiser and default for one option, independent of its group.
+     *
+     * Kept in one table so an option registered in two groups cannot end up
+     * with two different sanitisers.
+     *
+     * @param string $option
+     * @return array
+     */
+    private function setting_args($option) {
+        $args = array(
+            'queryra_api_key' => array(
+                'type' => 'string',
+                'sanitize_callback' => 'sanitize_text_field',
+                'default' => ''
+            ),
+            'queryra_auto_sync' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => true
+            ),
+            'queryra_ai_search' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => false
+            ),
+            'queryra_post_types' => array(
+                'type' => 'array',
+                'sanitize_callback' => array($this, 'sanitize_post_types'),
+                'default' => array('post', 'page')
+            ),
+            'queryra_cache_duration' => array(
+                'type' => 'integer',
+                'sanitize_callback' => array($this, 'sanitize_cache_duration'),
+                'default' => 86400
+            ),
+            // AI Discoverability — enabled by default so the plugin earns
+            // attribution from LLMs (ChatGPT, Perplexity, Claude) out of the box.
+            'queryra_generate_llms_txt' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => true
+            ),
+            'queryra_generate_llms_full_txt' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => true
+            ),
+            'queryra_output_schema' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => true
+            ),
+            // Instant product suggestions. Off by default and stored as
+            // '1'/'' so a missing option means disabled — no migration for
+            // existing installs, the same shape as queryra_powered_by below.
+            'queryra_live_search' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => false
+            ),
+            // The dropdown's three texts. An option that setting_args() does
+            // not know returns array() below, and register_setting() with no
+            // sanitize_callback stores whatever arrives - so leaving them out
+            // here would fail open and silently.
+            'queryra_ls_text_ai' => array(
+                'type' => 'string',
+                'sanitize_callback' => array('Queryra_Live_Search', 'sanitize_text'),
+                'default' => ''
+            ),
+            'queryra_ls_text_plain' => array(
+                'type' => 'string',
+                'sanitize_callback' => array('Queryra_Live_Search', 'sanitize_text'),
+                'default' => ''
+            ),
+            'queryra_ls_text_none' => array(
+                'type' => 'string',
+                'sanitize_callback' => array('Queryra_Live_Search', 'sanitize_text'),
+                'default' => ''
+            ),
+            // "Powered by Queryra" credit link inside the structured data.
+            // OFF by default per WP.org Guideline 10 (credit links must be opt-in
+            // and default to not show). Stored as '1'/'' so a missing option =
+            // disabled — no upgrade migration needed for existing installs.
+            'queryra_powered_by' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => false
+            ),
+        );
+
+        return isset($args[$option]) ? $args[$option] : array();
     }
 
     /**
      * Sanitize the cache duration, preserving it when the field is absent.
      *
-     * All tabs post to the same settings group, and options.php writes NULL
-     * for every registered option missing from $_POST. With a plain intval()
-     * that turned into 0 = "Disabled", so saving any tab that did not carry
-     * a cache-duration field silently switched search caching off. Hidden
-     * fields now carry it across tabs; this guard is the safety net so the
-     * bug cannot come back if a future form forgets one.
+     * options.php writes NULL for every option registered in the submitted
+     * group that is missing from $_POST. With a plain intval() that turned
+     * into 0 = "Disabled", so saving any tab that did not carry a
+     * cache-duration field silently switched search caching off.
+     *
+     * SETTINGS_GROUPS removed the cause: this option now belongs to the Cache
+     * tab's group alone, so no other tab's save can reach it. The guard stays
+     * as a safety net for any other write path — WP-CLI, a REST call, or a
+     * future form that submits the group without the field.
      *
      * @param mixed $value Raw submitted value (null when the field is absent).
      * @return int Seconds, -1 = forever, 0 = disabled.
@@ -761,14 +1054,15 @@ class Queryra_Admin {
                 $new_profile      = isset($_POST['queryra_site_profile_value']) ? sanitize_key(wp_unslash($_POST['queryra_site_profile_value'])) : '';
                 $allowed_profiles = array('store', 'content', 'directory', 'client', 'exploring');
                 if (in_array($new_profile, $allowed_profiles, true)) {
-                    // Answered via a visible, explicit control = consent.
+                    // Answered via a visible, explicit control = consent, so
+                    // this goes out whatever the key state is (third argument).
                     Queryra_Analytics::track('site_profile', array(
                         'qualification_status' => 'submitted',
                         'site_profile'         => $new_profile,
                         'expectations'         => array(),
                         'site_profile_source'  => 'settings',
                         'site_profile_at'      => gmdate('c'),
-                    ));
+                    ), true);
                     update_option('queryra_site_profile_done', 1, false);
                     $site_profile_saved = true;
                 }
@@ -785,9 +1079,10 @@ class Queryra_Admin {
         $generate_llms_full_txt = get_option('queryra_generate_llms_full_txt', '1');
         $output_schema          = get_option('queryra_output_schema', '1');
         $powered_by             = get_option('queryra_powered_by', '0');
-        // Read once here so every tab can carry it in a hidden field — all
-        // tabs save into one settings group, and an option missing from the
-        // POST is written as NULL by options.php.
+        // Used by the Cache tab's own select, and by nothing else. The hidden
+        // fields this used to feed are gone: the tabs no longer share one
+        // settings group, so options.php can only null out an option the
+        // submitted tab actually owns. See SETTINGS_GROUPS.
         $cache_duration         = get_option('queryra_cache_duration', 86400);
 
         // Get available post types (exclude attachment/media and revisions)
@@ -802,43 +1097,16 @@ class Queryra_Admin {
             }
         }
 
-        // Get API data if API key is set
-        // Admin panel ALWAYS fetches fresh data from API (no cache)
+        // Get API data if API key is set.
         $stats = null;
         $status = null;
         $api_error = false;
 
         if (!empty($api_key)) {
-            $api = new Queryra_API();
-
-            // Get stats (records, limits, plan) - FRESH from API.
-            // 10s timeout: this runs on every plugin admin page view, and
-            // with the default 30s a slow API would hang each tab click
-            // for up to a minute (two calls).
-            $stats_response = $api->get_stats(10);
-            if (!is_wp_error($stats_response)) {
-                $stats = $stats_response;
-                // Save to DB for search integration to use
-                update_option('queryra_cached_stats', $stats, false);
-            } else {
-                // Keep the last-known-good cached value. The frontend search
-                // path relies on queryra_cached_stats/status for its FREE-plan
-                // pre-flight checks — wiping them on a transient admin-side
-                // failure would make every search fire doomed API calls.
-                $api_error = true;
-            }
-
-            // Get status (search window for FREE plan) - FRESH from API
-            $status_response = $api->get_status(10);
-            if (!is_wp_error($status_response)) {
-                $status = $status_response;
-                // Convert UTC time to WordPress timezone for display
-                $status = $this->convert_status_to_wp_timezone($status);
-                // Save to DB for search integration to use
-                update_option('queryra_cached_status', $status, false);
-            } else {
-                $api_error = true;
-            }
+            $snapshot  = $this->api_snapshot();
+            $stats     = $snapshot['stats'];
+            $status    = $snapshot['status'];
+            $api_error = $snapshot['error'];
         }
 
         // Get active tab
@@ -904,6 +1172,11 @@ class Queryra_Admin {
                     <span class="dashicons dashicons-performance" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
                     Cache
                 </a>
+                <a href="?page=queryra-search&tab=live-search"
+                   class="nav-tab <?php echo $active_tab === 'live-search' ? 'nav-tab-active' : ''; ?>">
+                    <span class="dashicons dashicons-search" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
+                    Live Search
+                </a>
                 <a href="?page=queryra-search&tab=support"
                    class="nav-tab <?php echo $active_tab === 'support' ? 'nav-tab-active' : ''; ?>">
                     <span class="dashicons dashicons-sos" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
@@ -921,15 +1194,7 @@ class Queryra_Admin {
                     <?php $this->render_recent_issues(); ?>
 
                     <form method="post" action="options.php">
-                        <?php settings_fields('queryra_settings'); ?>
-                        <!-- Preserve post types selection -->
-                        <?php foreach ($post_types as $pt): ?>
-                            <input type="hidden" name="queryra_post_types[]" value="<?php echo esc_attr($pt); ?>">
-                        <?php endforeach; ?>
-                        <!-- Preserve auto import setting (configured in Content tab) -->
-                        <input type="hidden" name="queryra_auto_sync" value="<?php echo esc_attr($auto_sync); ?>">
-                        <!-- Preserve cache duration (configured in Cache tab) -->
-                        <input type="hidden" name="queryra_cache_duration" value="<?php echo esc_attr($cache_duration); ?>">
+                        <?php settings_fields('queryra_settings_general'); ?>
 
                         <div class="queryra-card">
                             <h2>
@@ -943,59 +1208,50 @@ class Queryra_Admin {
                                         <label for="queryra_api_key">API Key</label>
                                     </th>
                                     <td>
-                                        <input type="text"
+                                        <input type="password"
                                                id="queryra_api_key"
                                                name="queryra_api_key"
                                                value="<?php echo esc_attr($api_key); ?>"
-                                               class="regular-text queryra-masked-key"
-                                               autocomplete="off"
+                                               class="regular-text"
+                                               autocomplete="new-password"
                                                spellcheck="false"
                                                placeholder="sk_live_xxxxxxxxxxxxx">
-                                        <p class="description">Your Queryra API key — click to edit</p>
+                                        <button type="button" class="button queryra-reveal-key" data-target="queryra_api_key" aria-pressed="false">Show</button>
+                                        <p class="description">
+                                            <?php
+                                            // The browser hides the characters; the field's value is always
+                                            // the real key. What stood here before wrote a row of bullets
+                                            // INTO the field and put the key back just before submit, which
+                                            // held only on the event path someone had hooked. The last four
+                                            // characters live in this note instead, so the owner can still
+                                            // tell which key is set without the field ever lying.
+                                            if ($api_key !== '') {
+                                                printf(
+                                                    /* translators: %s: last four characters of the stored API key. */
+                                                    esc_html__('Key is set and ends in %s. Use Show to check it.', 'queryra-ai-search'),
+                                                    esc_html(substr($api_key, -4))
+                                                );
+                                            } else {
+                                                esc_html_e('Your Queryra API key.', 'queryra-ai-search');
+                                            }
+                                            ?>
+                                        </p>
                                         <script>
                                         (function($) {
-                                            // Mirror the Connectors API masking: keep last 4 chars visible,
-                                            // bullets for the rest; reveal the full key on focus.
-                                            function mask(s) {
-                                                if (!s || s.length <= 4) return s || '';
-                                                var bullets = new Array(Math.min(s.length - 4, 24) + 1).join('•');
-                                                return bullets + s.slice(-4);
-                                            }
-                                            $('.queryra-masked-key').each(function() {
-                                                var $input = $(this);
-                                                if ($input.data('queryraMaskBound')) return;
-                                                $input.data('queryraMaskBound', true);
-                                                var real = $input.val();
-                                                $input.data('realValue', real);
-                                                if (real && real.length > 4) {
-                                                    $input.val(mask(real));
-                                                }
-                                                $input.on('focus', function() {
-                                                    var $t = $(this);
-                                                    $t.val($t.data('realValue') || '');
-                                                    setTimeout(function() { $t.select(); }, 0);
-                                                });
-                                                $input.on('input', function() {
-                                                    $(this).data('realValue', $(this).val());
-                                                });
-                                                $input.on('blur', function() {
-                                                    var $t = $(this);
-                                                    var v = $t.data('realValue');
-                                                    if (v && v.length > 4) {
-                                                        $t.val(mask(v));
-                                                    }
-                                                });
-                                                // Restore real value right before the form submits so
-                                                // bullets are never sent to options.php.
-                                                $input.closest('form').on('submit', function() {
-                                                    $input.val($input.data('realValue') || '');
-                                                });
+                                            if (window.queryraRevealBound) { return; }
+                                            window.queryraRevealBound = true;
+                                            $(document).on('click', '.queryra-reveal-key', function() {
+                                                var $b = $(this);
+                                                var $i = $('#' + $b.data('target'));
+                                                var reveal = $i.attr('type') === 'password';
+                                                $i.attr('type', reveal ? 'text' : 'password');
+                                                $b.attr('aria-pressed', reveal ? 'true' : 'false')
+                                                  .text(reveal ? 'Hide' : 'Show');
                                             });
                                         })(jQuery);
                                         </script>
                                     </td>
                                 </tr>
-                                <input type="hidden" name="queryra_api_url" value="<?php echo esc_attr($api_url); ?>">
                                 <tr>
                                     <th scope="row">
                                         Plugin Enabled
@@ -1083,7 +1339,7 @@ class Queryra_Admin {
                                             <strong>Credit Queryra as the search provider in this site's structured data</strong>
                                         </label>
                                         <p class="description" style="margin-top: 8px;">
-                                            Off by default and entirely optional. This only adds a link to queryra.com <em>inside the JSON-LD metadata</em> that search engines and AI crawlers read — nothing appears anywhere on your site, and it is unrelated to the Partner Program. The plugin works exactly the same whether this is on or off.
+                                            Off by default and entirely optional. This only adds a link to queryra.com <em>inside the JSON-LD metadata</em> that search engines and AI crawlers read — nothing appears anywhere on your site. The plugin works exactly the same whether this is on or off.
                                         </p>
                                     </td>
                                 </tr>
@@ -1107,7 +1363,7 @@ class Queryra_Admin {
                                             <strong>Modify <code>/llms.txt</code> response</strong>
                                         </label>
                                         <p class="description" style="margin-top: 8px;">
-                                            When an AI crawler requests <code>/llms.txt</code>, the plugin responds with a brief site identity and AI Search section.
+                                            When an AI crawler requests <code>/llms.txt</code>, the plugin responds with a brief site identity, plus an AI Search section while AI search is switched on and connected — it does not announce a capability the next visitor would not get.
                                             Proposed standard by <a href="https://llmstxt.org/" target="_blank" rel="noopener">llmstxt.org</a>.
                                             No file is written to disk.
                                         </p>
@@ -1155,7 +1411,7 @@ class Queryra_Admin {
                                         </label>
                                         <p class="description" style="margin-top: 8px;">
                                             Expanded version with detailed AI search capabilities — for deeper AI ingestion.
-                                            Same standard as <code>/llms.txt</code>.
+                                            Same standard as <code>/llms.txt</code>, and the same rule about when the AI Search section appears.
                                         </p>
 
                                         <?php if ($llms_full_state === 'none'): ?>
@@ -1217,18 +1473,7 @@ class Queryra_Admin {
                     <?php elseif ($active_tab === 'content'): ?>
                     <!-- Content Tab -->
                     <form method="post" action="options.php">
-                        <?php settings_fields('queryra_settings'); ?>
-                        <!-- Preserve other settings -->
-                        <input type="hidden" name="queryra_api_key" value="<?php echo esc_attr($api_key); ?>">
-                        <input type="hidden" name="queryra_api_url" value="<?php echo esc_attr($api_url); ?>">
-                        <input type="hidden" name="queryra_auto_sync" value="<?php echo esc_attr($auto_sync); ?>">
-                        <input type="hidden" name="queryra_ai_search" value="<?php echo esc_attr($ai_search); ?>">
-                        <input type="hidden" name="queryra_output_schema" value="<?php echo esc_attr($output_schema); ?>">
-                        <input type="hidden" name="queryra_powered_by" value="<?php echo esc_attr($powered_by); ?>">
-                        <input type="hidden" name="queryra_generate_llms_txt" value="<?php echo esc_attr($generate_llms_txt); ?>">
-                        <input type="hidden" name="queryra_generate_llms_full_txt" value="<?php echo esc_attr($generate_llms_full_txt); ?>">
-                        <!-- Preserve cache duration (configured in Cache tab) -->
-                        <input type="hidden" name="queryra_cache_duration" value="<?php echo esc_attr($cache_duration); ?>">
+                        <?php settings_fields('queryra_settings_content'); ?>
                         <!-- Preserve product post type if selected in WooCommerce tab -->
                         <?php if (in_array('product', $post_types)): ?>
                             <input type="hidden" name="queryra_post_types[]" value="product">
@@ -1297,6 +1542,12 @@ class Queryra_Admin {
                                         Auto Import
                                     </th>
                                     <td>
+                                        <?php // Lets an unchecked box submit a value. Previously a hidden
+                                              // copy of the CURRENT value sat at the top of this form, after
+                                              // which the unchecked box submitted nothing — so the last value
+                                              // in $_POST was the old one and Auto Import could not be
+                                              // switched off at all. ?>
+                                        <input type="hidden" name="queryra_auto_sync" value="0">
                                         <label>
                                             <input type="checkbox"
                                                    name="queryra_auto_sync"
@@ -1385,21 +1636,25 @@ class Queryra_Admin {
                                 $selected_post_types = array('post');
                             }
 
-                            // Posts (always active)
-                            $post_count = wp_count_posts('post');
-                            $published_posts = isset($post_count->publish) ? $post_count->publish : 0;
+                            // Posts (always active).
+                            //
+                            // Counted with the same query the import uses, via
+                            // Queryra_Sync::count_indexable(), so this screen and
+                            // the setup wizard can never disagree. wp_count_posts()
+                            // counted every published row and knew nothing about
+                            // passwords, hidden products or WooCommerce's own pages.
+                            $published_posts = Queryra_Sync::count_indexable('post');
 
-                            // Pages (optional)
-                            $page_count = wp_count_posts('page');
-                            $published_pages = isset($page_count->publish) ? $page_count->publish : 0;
+                            // Pages (optional) — the category where Cart,
+                            // Checkout and My account used to inflate the number.
+                            $published_pages = Queryra_Sync::count_indexable('page');
                             $pages_active = in_array('page', $selected_post_types);
 
                             // Products (optional, WooCommerce)
                             $published_products = 0;
                             $products_active = false;
                             if (class_exists('WooCommerce')) {
-                                $product_count = wp_count_posts('product');
-                                $published_products = isset($product_count->publish) ? $product_count->publish : 0;
+                                $published_products = Queryra_Sync::count_indexable('product');
                                 $products_active = in_array('product', $selected_post_types);
                             }
 
@@ -1425,13 +1680,52 @@ class Queryra_Admin {
                                 if (!$pt_obj) {
                                     continue; // type no longer registered
                                 }
-                                $cpt_counts = wp_count_posts($pt_name);
-                                $cpt_published = isset($cpt_counts->publish) ? (int) $cpt_counts->publish : 0;
+                                $cpt_published = Queryra_Sync::count_indexable($pt_name);
                                 $active_custom_types[] = array(
                                     'label' => isset($pt_obj->labels->name) ? $pt_obj->labels->name : $pt_name,
                                     'count' => $cpt_published,
                                 );
                                 $active_count += $cpt_published;
+                            }
+
+                            // Published content this number does NOT cover.
+                            //
+                            // The count only ever added what was switched on, so a shop
+                            // with 2,529 products and Products left off read "11" and
+                            // said nothing about the other 2,529. A number that is
+                            // quietly partial is worse than no number: it answers the
+                            // owner's question wrongly and they stop asking.
+                            //
+                            // Same whitelist the sanitiser uses, so this lists exactly
+                            // what could be indexed and is not.
+                            $excluded_types = array();
+                            $indexable_types = array_diff(
+                                get_post_types(array('public' => true)),
+                                array('attachment', 'revision', 'nav_menu_item', 'wp_block')
+                            );
+
+                            foreach ($indexable_types as $pt_name) {
+                                // Posts are always included, so they are never missing.
+                                if ($pt_name === 'post' || in_array($pt_name, $selected_post_types, true)) {
+                                    continue;
+                                }
+
+                                // Also counted the indexable way: what is listed
+                                // as missing has to be content we could actually
+                                // index. A type whose only published entries are
+                                // WooCommerce's working pages drops out here, rather
+                                // than being offered as content the owner is losing.
+                                $published = Queryra_Sync::count_indexable($pt_name);
+                                if ($published < 1) {
+                                    continue; // nothing to be missing
+                                }
+
+                                $pt_obj = get_post_type_object($pt_name);
+                                $excluded_types[] = array(
+                                    'name'  => $pt_name,
+                                    'label' => ($pt_obj && isset($pt_obj->labels->name)) ? $pt_obj->labels->name : $pt_name,
+                                    'count' => $published,
+                                );
                             }
                             ?>
 
@@ -1465,6 +1759,26 @@ class Queryra_Admin {
                                         echo esc_html(implode(', ', $parts));
                                         ?>)
                                     </span>
+
+                                    <?php if (!empty($excluded_types)): ?>
+                                        <?php
+                                        $missing = array();
+                                        foreach ($excluded_types as $ex) {
+                                            $missing[] = number_format($ex['count']) . ' ' . strtolower($ex['label']);
+                                        }
+                                        // Products have their own tab; everything else is chosen on Content.
+                                        $has_products = false;
+                                        foreach ($excluded_types as $ex) {
+                                            if ($ex['name'] === 'product') { $has_products = true; break; }
+                                        }
+                                        ?>
+                                        <p style="margin: 6px 0 0 0; font-size: 13px; color: #646970;">
+                                            <span class="dashicons dashicons-info-outline" style="font-size: 14px; width: 14px; height: 14px; color: #f0b849;"></span>
+                                            Not counted and not searchable:
+                                            <strong><?php echo esc_html(implode(', ', $missing)); ?></strong>.
+                                            <a href="?page=queryra-search&amp;tab=<?php echo $has_products ? 'woocommerce' : 'content'; ?>">Turn <?php echo $has_products ? 'products' : 'them'; ?> on</a>
+                                        </p>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
 
@@ -1557,11 +1871,23 @@ class Queryra_Admin {
                                 $synced = $stats['synced_records'];
                                 $unsynced = $stats['unsynced_records'];
                                 $total_sync = $synced + $unsynced;
-                                $sync_percentage = $total_sync > 0 ? round(($synced / $total_sync) * 100) : 100;
+
+                                // Nothing imported is 0%, not 100%.
+                                //
+                                // The old expression read "no records divided by no
+                                // records = finished", so an empty index drew a full
+                                // green bar over the words "0 / 0". That is the first
+                                // screen an owner opens after setup fails, and it told
+                                // them setup had succeeded. Red would be the other
+                                // wrong answer — nothing is broken, nothing has arrived
+                                // — so the empty case gets a neutral grey of its own.
+                                $sync_percentage = $total_sync > 0 ? round(($synced / $total_sync) * 100) : 0;
 
                                 // Determine sync progress bar color
                                 $sync_bar_color = '#00a32a'; // Green (complete or nearly complete)
-                                if ($sync_percentage < 50) {
+                                if ($total_sync === 0) {
+                                    $sync_bar_color = '#c3c4c7'; // Grey (nothing to report yet)
+                                } elseif ($sync_percentage < 50) {
                                     $sync_bar_color = '#d63638'; // Red (< 50%)
                                 } elseif ($sync_percentage < 100) {
                                     $sync_bar_color = '#f0b849'; // Yellow (50-99%)
@@ -1757,10 +2083,26 @@ class Queryra_Admin {
                                     <p style="color: #646970; font-size: 13px; margin-bottom: 15px;">
                                         Customers searched for these but found nothing.
                                     </p>
-                                    <?php if (empty($search_stats['zero_results_queries'])): ?>
+                                    <?php
+                                    // "All searches returned results" needs searches.
+                                    //
+                                    // With an empty list and a zero total the green tick
+                                    // was answering a question nobody had asked: a shop
+                                    // where nothing has been searched got told that
+                                    // every search had succeeded. Same reason the trend
+                                    // arrow above is hidden when the previous period is
+                                    // zero — a statement about nothing is not good news.
+                                    $searches_counted = isset($search_stats['total_searches'])
+                                        ? (int) $search_stats['total_searches'] : 0;
+                                    ?>
+                                    <?php if (empty($search_stats['zero_results_queries']) && $searches_counted > 0): ?>
                                         <p style="color: #00a32a;">
                                             <span class="dashicons dashicons-yes-alt"></span>
                                             All searches returned results.
+                                        </p>
+                                    <?php elseif (empty($search_stats['zero_results_queries'])): ?>
+                                        <p style="color: #646970;">
+                                            No searches recorded in this period.
                                         </p>
                                     <?php else: ?>
                                         <table style="width: 100%; border-collapse: collapse;">
@@ -1791,18 +2133,7 @@ class Queryra_Admin {
                     <?php if (class_exists('WooCommerce')): ?>
                         <!-- WooCommerce Active -->
                         <form method="post" action="options.php">
-                            <?php settings_fields('queryra_settings'); ?>
-                            <!-- Preserve other settings -->
-                            <input type="hidden" name="queryra_api_key" value="<?php echo esc_attr($api_key); ?>">
-                            <input type="hidden" name="queryra_api_url" value="<?php echo esc_attr($api_url); ?>">
-                            <input type="hidden" name="queryra_auto_sync" value="<?php echo esc_attr($auto_sync); ?>">
-                            <input type="hidden" name="queryra_ai_search" value="<?php echo esc_attr($ai_search); ?>">
-                        <input type="hidden" name="queryra_output_schema" value="<?php echo esc_attr($output_schema); ?>">
-                        <input type="hidden" name="queryra_powered_by" value="<?php echo esc_attr($powered_by); ?>">
-                        <input type="hidden" name="queryra_generate_llms_txt" value="<?php echo esc_attr($generate_llms_txt); ?>">
-                        <input type="hidden" name="queryra_generate_llms_full_txt" value="<?php echo esc_attr($generate_llms_full_txt); ?>">
-                        <!-- Preserve cache duration (configured in Cache tab) -->
-                        <input type="hidden" name="queryra_cache_duration" value="<?php echo esc_attr($cache_duration); ?>">
+                            <?php settings_fields('queryra_settings_woocommerce'); ?>
                             <!-- Preserve non-product post types from Content tab -->
                             <?php foreach ($post_types as $pt): ?>
                                 <?php if ($pt !== 'product'): ?>
@@ -1913,19 +2244,7 @@ class Queryra_Admin {
                     <?php elseif ($active_tab === 'cache'): ?>
                     <!-- Cache Tab -->
                     <form method="post" action="options.php">
-                        <?php settings_fields('queryra_settings'); ?>
-                        <!-- Preserve other settings -->
-                        <input type="hidden" name="queryra_api_key" value="<?php echo esc_attr($api_key); ?>">
-                        <input type="hidden" name="queryra_api_url" value="<?php echo esc_attr($api_url); ?>">
-                        <input type="hidden" name="queryra_auto_sync" value="<?php echo esc_attr($auto_sync); ?>">
-                        <input type="hidden" name="queryra_ai_search" value="<?php echo esc_attr($ai_search); ?>">
-                        <input type="hidden" name="queryra_output_schema" value="<?php echo esc_attr($output_schema); ?>">
-                        <input type="hidden" name="queryra_powered_by" value="<?php echo esc_attr($powered_by); ?>">
-                        <input type="hidden" name="queryra_generate_llms_txt" value="<?php echo esc_attr($generate_llms_txt); ?>">
-                        <input type="hidden" name="queryra_generate_llms_full_txt" value="<?php echo esc_attr($generate_llms_full_txt); ?>">
-                        <?php foreach ($post_types as $pt): ?>
-                            <input type="hidden" name="queryra_post_types[]" value="<?php echo esc_attr($pt); ?>">
-                        <?php endforeach; ?>
+                        <?php settings_fields('queryra_settings_cache'); ?>
 
                         <div class="queryra-card">
                             <h2>
@@ -1989,6 +2308,184 @@ class Queryra_Admin {
                         </div>
                     </form>
 
+                    <?php elseif ($active_tab === 'live-search'): ?>
+                    <!-- Live Search Tab -->
+                    <?php
+                    $live_on       = get_option('queryra_live_search', '') === '1';
+                    $b2bking_here  = class_exists('Queryra_Live_Search') && Queryra_Live_Search::b2bking_active();
+                    $woo_here      = class_exists('Queryra_Live_Search') && Queryra_Live_Search::woocommerce_active();
+                    $ai_live       = class_exists('Queryra_Search_Integration')
+                        && Queryra_Search_Integration::ai_search_is_live();
+                    ?>
+                    <form method="post" action="options.php">
+                        <?php settings_fields('queryra_settings_live_search'); ?>
+                        <div class="queryra-card">
+                            <h3><?php esc_html_e('Instant suggestions', 'queryra-ai-search'); ?></h3>
+
+                            <table class="form-table" role="presentation">
+                                <tr>
+                                    <th scope="row"><?php esc_html_e('Live Search', 'queryra-ai-search'); ?></th>
+                                    <td>
+                                        <?php
+                                        // The hidden companion is what lets an unchecked box
+                                        // submit a value; without it the toggle can be switched
+                                        // on and never off. It stays even when the checkbox is
+                                        // disabled below, so saving this tab on a B2BKing shop
+                                        // records "off" rather than writing nothing.
+                                        ?>
+                                        <input type="hidden" name="queryra_live_search" value="0">
+                                        <label>
+                                            <input type="checkbox"
+                                                   name="queryra_live_search"
+                                                   value="1"
+                                                   <?php checked($live_on, true); ?>
+                                                   <?php disabled($b2bking_here, true); ?>>
+                                            <strong><?php esc_html_e('Show instant product suggestions as customers type', 'queryra-ai-search'); ?></strong>
+                                        </label>
+                                        <p class="description" style="margin-top: 8px;">
+                                            <?php esc_html_e('If your theme already shows its own suggestions, leave this off — two dropdowns at once is worse than either.', 'queryra-ai-search'); ?>
+                                        </p>
+
+                                        <?php
+                                        // Found on a real shop: the owner switched this on, saw it
+                                        // working, and visitors did not — the page cache was still
+                                        // serving the version from before, without the snippet that
+                                        // starts it. Being logged in bypasses the cache, so the one
+                                        // person checking is the one person who cannot see the
+                                        // problem. The plugin does not clear anyone's cache for
+                                        // them; it says what to do.
+                                        ?>
+                                        <p class="description" style="margin-top: 8px;">
+                                            <?php esc_html_e('If your site uses a page cache — WP Super Cache, WP Rocket, LiteSpeed and the like — clear the whole cache after switching this on or off, not just the current page: visitors keep being served the old version, and you will not notice, because being logged in bypasses the cache.', 'queryra-ai-search'); ?>
+                                        </p>
+
+                                        <?php if (!$woo_here): ?>
+                                            <p class="description" style="margin-top: 10px; padding: 8px 10px; background: #fcf9e8; border-left: 3px solid #dba617;">
+                                                <?php esc_html_e('Suggestions are matched in your WooCommerce catalogue, so this needs WooCommerce. Without it the switch has no effect.', 'queryra-ai-search'); ?>
+                                            </p>
+                                        <?php endif; ?>
+
+                                        <?php if ($b2bking_here): ?>
+                                            <p class="description" style="margin-top: 10px; padding: 8px 10px; background: #fcf9e8; border-left: 3px solid #dba617;">
+                                                <?php esc_html_e('B2BKing is active on this shop and brings its own product suggestions, which already use Queryra. Turning this on would draw a second dropdown over the first.', 'queryra-ai-search'); ?>
+                                            </p>
+                                        <?php elseif ($ai_live): ?>
+                                            <p class="description" style="margin-top: 10px;">
+                                                <?php esc_html_e('The last row of the dropdown hands the query to Queryra AI, so a shopper who describes what they want instead of naming it still gets an answer.', 'queryra-ai-search'); ?>
+                                            </p>
+                                        <?php else: ?>
+                                            <p class="description" style="margin-top: 10px;">
+                                                <?php esc_html_e('Suggestions work without a Queryra API key — they are matched here, in your shop. With a key, the last row also searches with AI for queries that do not match a product name.', 'queryra-ai-search'); ?>
+                                            </p>
+                                        <?php endif; ?>
+                                    </td>
+                                </tr>
+                            </table>
+                        </div>
+
+                        <?php
+                        // The dropdown's own words, for owners who want different
+                        // ones or a language this plugin has no pack for. Same
+                        // form and same settings group as the switch above, so
+                        // the single submit button at the end saves both.
+                        //
+                        // Written out one field at a time rather than looped:
+                        // tests/test-point-04-settings-groups.php reads the
+                        // name="" attributes straight out of this file to prove
+                        // that every option in a group is really submitted by
+                        // that group's form, and a name built at runtime is a
+                        // name that test cannot see.
+                        ?>
+                        <div class="queryra-card">
+                            <h3><?php esc_html_e('Dropdown texts', 'queryra-ai-search'); ?></h3>
+                            <p style="color: #646970;">
+                                <?php esc_html_e('Leave a field empty to keep the text shown below it, in your site\'s language where this plugin has been translated. Fill one in and your shoppers see exactly what you type, untranslated.', 'queryra-ai-search'); ?>
+                            </p>
+                            <p style="color: #646970;">
+                                <?php
+                                // Said out loud, because an owner who writes "with AI"
+                                // into the second field undoes the one guarantee the
+                                // two fields exist for.
+                                esc_html_e('There are two last-row texts because the dropdown only promises AI when the search really will reach Queryra. Without a key, with the switch off, during an outage or with the monthly allowance spent, it shows the second one instead. Please do not mention AI there.', 'queryra-ai-search');
+                                ?>
+                            </p>
+
+                            <table class="form-table">
+                                <tr>
+                                    <th scope="row">
+                                        <label for="queryra_ls_text_ai"><?php esc_html_e('Last row, when the search reaches Queryra', 'queryra-ai-search'); ?></label>
+                                    </th>
+                                    <td>
+                                        <input type="text"
+                                               id="queryra_ls_text_ai"
+                                               name="queryra_ls_text_ai"
+                                               class="regular-text"
+                                               maxlength="<?php echo esc_attr(Queryra_Live_Search::TEXT_MAX); ?>"
+                                               placeholder="<?php echo esc_attr(__('Search with AI: “%s”', 'queryra-ai-search')); ?>"
+                                               value="<?php echo esc_attr(get_option('queryra_ls_text_ai', '')); ?>">
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <th scope="row">
+                                        <label for="queryra_ls_text_plain"><?php esc_html_e('Last row, when it does not', 'queryra-ai-search'); ?></label>
+                                    </th>
+                                    <td>
+                                        <input type="text"
+                                               id="queryra_ls_text_plain"
+                                               name="queryra_ls_text_plain"
+                                               class="regular-text"
+                                               maxlength="<?php echo esc_attr(Queryra_Live_Search::TEXT_MAX); ?>"
+                                               placeholder="<?php echo esc_attr(__('Search: “%s”', 'queryra-ai-search')); ?>"
+                                               value="<?php echo esc_attr(get_option('queryra_ls_text_plain', '')); ?>">
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <th scope="row">
+                                        <label for="queryra_ls_text_none"><?php esc_html_e('When nothing matched', 'queryra-ai-search'); ?></label>
+                                    </th>
+                                    <td>
+                                        <input type="text"
+                                               id="queryra_ls_text_none"
+                                               name="queryra_ls_text_none"
+                                               class="regular-text"
+                                               maxlength="<?php echo esc_attr(Queryra_Live_Search::TEXT_MAX); ?>"
+                                               placeholder="<?php echo esc_attr(__('No products matched', 'queryra-ai-search')); ?>"
+                                               value="<?php echo esc_attr(get_option('queryra_ls_text_none', '')); ?>">
+                                    </td>
+                                </tr>
+                            </table>
+
+                            <p class="description">
+                                <?php echo esc_html(sprintf(
+                                    /* translators: 1: the literal placeholder %s, 2: how many characters a text may have. */
+                                    __('%1$s is replaced with what the shopper typed, and only the first one in a text counts. Leave it out and the text shows without the query. Up to %2$s characters, plain text: tags and links are removed.', 'queryra-ai-search'),
+                                    '%s',
+                                    number_format_i18n(Queryra_Live_Search::TEXT_MAX)
+                                )); ?>
+                            </p>
+                            <p class="description">
+                                <?php esc_html_e('These texts are part of the page your visitors are served, so clear your page cache after changing them, the same as when switching suggestions on or off.', 'queryra-ai-search'); ?>
+                            </p>
+
+                            <?php submit_button(); ?>
+                        </div>
+
+                        <div class="queryra-card">
+                            <h3><?php esc_html_e('If your theme has no search field', 'queryra-ai-search'); ?></h3>
+                            <p style="color: #646970;">
+                                <?php esc_html_e('Suggestions attach themselves to the search field your theme already renders. Some block themes render none on the home page or the shop page — place this shortcode where you want a field:', 'queryra-ai-search'); ?>
+                            </p>
+                            <p><code>[queryra_search]</code></p>
+                        </div>
+
+                        <div class="queryra-card">
+                            <h3><?php esc_html_e('Not matching by SKU?', 'queryra-ai-search'); ?></h3>
+                            <p style="color: #646970;">
+                                <?php esc_html_e('If suggestions find products by name but never by code, WooCommerce\'s product lookup table is out of date — it is the table the search reads SKUs from. Rebuild it in WooCommerce → Status → Tools → “Regenerate product lookup tables”.', 'queryra-ai-search'); ?>
+                            </p>
+                        </div>
+                    </form>
+
                     <?php elseif ($active_tab === 'support'): ?>
                     <!-- Support Tab -->
                     <div class="queryra-card">
@@ -2038,26 +2535,13 @@ class Queryra_Admin {
                                     <p class="description">Independent community support on WordPress.org</p>
                                 </td>
                             </tr>
-                            <tr>
-                                <th scope="row">
-                                    <span class="dashicons dashicons-groups" style="font-size: 20px; width: 20px; height: 20px;"></span>
-                                    Clubs
-                                </th>
-                                <td>
-                                    <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/club')); ?>" target="_blank" rel="noopener" class="button button-secondary">
-                                        Join a Club
-                                        <span class="dashicons dashicons-external" style="font-size: 14px; width: 14px; height: 14px; margin-left: 5px;"></span>
-                                    </a>
-                                    <p class="description">
-                                        <strong>Sandbox:</strong> come in — try Queryra free during your testing period.
-                                        All we ask in return is a link to queryra.com from your site.
-                                        Backlinks matter a lot to us at this stage; it's a small exchange, and we genuinely appreciate it.
-                                        <br><br>
-                                        <strong>Partner clubs:</strong> prefer to earn instead? Join one of our partner clubs — refer users, earn commissions, and keep Queryra free for yourself.
-                                        New clubs are added regularly; pick the one that fits.
-                                    </p>
-                                </td>
-                            </tr>
+                            <?php
+                            // The Clubs row stood here: a Sandbox invitation in
+                            // exchange for a backlink, and partner clubs paying
+                            // commission. Both are shut to new applicants, so the
+                            // panel was inviting people to a door that does not
+                            // open — and asking for a link in return for it.
+                            ?>
                             <tr>
                                 <th scope="row">
                                     <span class="dashicons dashicons-cloud-upload" style="font-size: 20px; width: 20px; height: 20px;"></span>
@@ -2106,6 +2590,34 @@ class Queryra_Admin {
                             <p style="margin: 10px 0; font-size: 13px; color: #646970;">
                                 Check your API key or try again later.
                             </p>
+                            <?php
+                            // The index state, from the last answer this site kept.
+                            //
+                            // Everything below this branch — the whole AI Search card —
+                            // lives in the elseif ($stats) arm, so an API that does not
+                            // answer used to take the index state off the screen with it.
+                            // That is the worst moment to remove it: the owner is already
+                            // looking at an error and now cannot tell whether their
+                            // catalogue is indexed. No new sentence, the same
+                            // "N of M records indexed" the card prints, read from the
+                            // option the front end's pre-flight already relies on.
+                            $last = get_option('queryra_cached_stats');
+                            if (is_array($last) && isset($last['total_records'], $last['synced_records'])):
+                                ?>
+                                <p style="margin: 10px 0; font-size: 13px; color: #646970;">
+                                    <?php echo esc_html(sprintf(
+                                        '%s of %s records indexed',
+                                        number_format((int) $last['synced_records']),
+                                        number_format((int) $last['total_records'])
+                                    )); ?>
+                                    <br>
+                                    <span style="color: <?php echo $ai_search === '1' ? '#46b450' : '#d63638'; ?>;">
+                                        <?php echo $ai_search === '1'
+                                            ? esc_html__('AI search: On', 'queryra-ai-search')
+                                            : esc_html__('AI search: Off', 'queryra-ai-search'); ?>
+                                    </span>
+                                </p>
+                            <?php endif; ?>
                         </div>
                     <?php elseif ($stats): ?>
                         <!-- Connection Status -->
@@ -2138,13 +2650,33 @@ class Queryra_Admin {
                             // key must not throw PHP 8 warnings into the page.
                             $plugin_enabled = $ai_search === '1';
                             $has_synced = !empty($stats['synced_records']);
-                            $is_free_plan = isset($stats['plan']) && $stats['plan'] === 'free';
-                            $window_open = true; // Default for paid plans
-                            if ($is_free_plan && $status) {
-                                $window_open = !empty($status['available']);
-                            }
 
-                            $can_search = $plugin_enabled && $has_synced && $window_open;
+                            // Asked of the API, not of the plan name. This used to
+                            // read the window only for the free plan, which no longer
+                            // exists — so every account was treated as permanently
+                            // open, and one that the API had actually paused showed
+                            // nothing here while its visitors quietly got keyword
+                            // search.
+                            $window_open = class_exists('Queryra_Search_Integration')
+                                ? !Queryra_Search_Integration::window_closed($status)
+                                : true;
+
+                            // Monthly search usage, shown for every plan. Hitting the
+                            // ceiling is the one limit a shop owner feels without
+                            // being told: results go back to WordPress and nothing on
+                            // this screen says why.
+                            $searches_used  = isset($stats['searches_this_month']) ? (int) $stats['searches_this_month'] : null;
+                            $searches_limit = isset($stats['searches_limit']) ? (int) $stats['searches_limit'] : 0;
+                            $searches_known = ($searches_used !== null && $searches_limit > 0);
+                            $searches_spent = $searches_known && $searches_used >= $searches_limit;
+                            $searches_low   = $searches_known
+                                && (($searches_used * 100) >= ($searches_limit * self::SEARCH_USAGE_WARN_PERCENT));
+
+                            // A spent allowance is as much a reason for visitors to be
+                            // getting WordPress search as a shut window is. Leaving it out
+                            // of this condition is what let the card say "active" while
+                            // search had in fact stopped — the defect this point is about.
+                            $can_search = $plugin_enabled && $has_synced && $window_open && !$searches_spent;
 
                             // How much of the catalogue actually reached the index.
                             // $has_synced above only answers "anything at all?", which
@@ -2203,7 +2735,7 @@ class Queryra_Admin {
                                 // just cannot see part of the catalogue. Heading them
                                 // both "Unavailable" would swap one false statement for
                                 // another, which is the defect this screen is fixing.
-                                $search_running  = $plugin_enabled && $window_open && $synced_records > 0;
+                                $search_running  = $plugin_enabled && $window_open && !$searches_spent && $synced_records > 0;
                                 $amber_headline  = $search_running
                                     ? 'Some content is missing from search'
                                     : 'AI Search Unavailable';
@@ -2215,8 +2747,16 @@ class Queryra_Admin {
                                     </p>
 
                                     <?php if (!$plugin_enabled): ?>
+                                        <!-- This line used to call the plugin itself disabled,
+                                             which was never true: the plugin is active, or this
+                                             screen would not be rendering. What is off is AI
+                                             search, and an owner reading the old wording went
+                                             looking for a plugin to switch on somewhere. Kept
+                                             shorter than the dashboard notice on purpose, so the
+                                             two never repeat a sentence. -->
                                         <p style="margin: 0 0 5px 0; font-size: 13px; color: #646970;">
-                                            • Plugin is disabled. <a href="?page=queryra-search&tab=settings">Enable in Settings</a>
+                                            • <?php esc_html_e('AI search is switched off.', 'queryra-ai-search'); ?>
+                                            <a href="?page=queryra-search&tab=settings"><?php esc_html_e('Turn it on in Settings', 'queryra-ai-search'); ?></a>
                                         </p>
                                     <?php endif; ?>
 
@@ -2238,14 +2778,37 @@ class Queryra_Admin {
                                         </p>
                                     <?php endif; ?>
 
+                                    <?php if ($plugin_enabled && $has_synced && $searches_spent && $window_open): ?>
+                                        <!-- The ceiling, said out loud. Without this the
+                                             owner's first sign is results getting worse. -->
+                                        <p style="margin: 0 0 5px 0; font-size: 13px; color: #646970;">
+                                            • <?php echo esc_html(sprintf(
+                                                /* translators: 1: searches used, 2: the allowance. */
+                                                __('Searches are used up (%1$s of %2$s), so visitors get standard WordPress search until the allowance resets.', 'queryra-ai-search'),
+                                                number_format_i18n($searches_used),
+                                                number_format_i18n($searches_limit)
+                                            )); ?>
+                                            <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing')); ?>" target="_blank" rel="noopener"><?php esc_html_e('See plans', 'queryra-ai-search'); ?></a>
+                                        </p>
+                                    <?php endif; ?>
+
                                     <?php if ($plugin_enabled && $has_synced && !$window_open): ?>
                                         <?php
                                         // The reason is whatever the API said. This line used to name
                                         // the plan and count down the minutes itself, so the panel went
                                         // on describing a rule after the rule had changed.
-                                        $paused_reason = (isset($status['message']) && $status['message'] !== '')
-                                            ? $status['message']
-                                            : 'AI search is paused on your current plan.';
+                                        // Through the same gauntlet as the notices channel:
+                                        // this line had no length limit and no tag
+                                        // stripping, and a compromised API needs no
+                                        // notifications field when it can answer with
+                                        // two megabytes of prose in `message`.
+                                        $paused_reason = '';
+                                        if (isset($status['message']) && class_exists('Queryra_Notices')) {
+                                            $paused_reason = Queryra_Notices::sanitize_message($status['message']);
+                                        }
+                                        if ($paused_reason === '') {
+                                            $paused_reason = 'AI search is paused on your current plan.';
+                                        }
                                         ?>
                                         <p style="margin: 0 0 5px 0; font-size: 13px; color: #646970;">
                                             • <?php echo esc_html($paused_reason); ?>
@@ -2259,16 +2822,26 @@ class Queryra_Admin {
                             <div style="margin: 10px 0; font-size: 13px;">
                                 <p style="margin: 0 0 5px 0; color: #646970;">
                                     <span class="dashicons dashicons-<?php echo $plugin_enabled ? 'yes' : 'no'; ?>" style="font-size: 14px; width: 14px; height: 14px; color: <?php echo $plugin_enabled ? '#46b450' : '#d63638'; ?>;"></span>
-                                    Plugin: <?php echo $plugin_enabled ? 'Enabled' : 'Disabled'; ?>
+                                    <?php echo $plugin_enabled
+                                        ? esc_html__('AI search: On', 'queryra-ai-search')
+                                        : esc_html__('AI search: Off', 'queryra-ai-search'); ?>
                                 </p>
                                 <p style="margin: 0 0 5px 0; color: #646970;">
                                     <span class="dashicons dashicons-<?php echo $has_synced ? 'yes' : 'no'; ?>" style="font-size: 14px; width: 14px; height: 14px; color: <?php echo $has_synced ? '#46b450' : '#d63638'; ?>;"></span>
                                     Synced: <?php echo esc_html(number_format(isset($stats['synced_records']) ? (int) $stats['synced_records'] : 0)); ?> records
                                 </p>
-                                <?php if ($is_free_plan): ?>
+                                <?php if ($searches_known): ?>
+                                    <p style="margin: 0 0 5px 0; color: #646970;">
+                                        <span class="dashicons dashicons-<?php echo $searches_low ? 'warning' : 'yes'; ?>" style="font-size: 14px; width: 14px; height: 14px; color: <?php echo $searches_low ? '#f0b849' : '#46b450'; ?>;"></span>
+                                        Searches: <?php echo esc_html(sprintf('%s of %s this month', number_format($searches_used), number_format($searches_limit))); ?>
+                                    </p>
+                                <?php endif; ?>
+                                <?php if (!$window_open): ?>
+                                    <!-- Only when it is shut. "Window: Open" on every plan
+                                         every day is a line nobody reads twice. -->
                                     <p style="margin: 0; color: #646970;">
-                                        <span class="dashicons dashicons-<?php echo $window_open ? 'yes' : 'no'; ?>" style="font-size: 14px; width: 14px; height: 14px; color: <?php echo $window_open ? '#46b450' : '#d63638'; ?>;"></span>
-                                        Window: <?php echo $window_open ? 'Open' : 'Closed'; ?>
+                                        <span class="dashicons dashicons-no" style="font-size: 14px; width: 14px; height: 14px; color: #d63638;"></span>
+                                        Window: Closed
                                     </p>
                                 <?php endif; ?>
                             </div>
@@ -2292,10 +2865,18 @@ class Queryra_Admin {
     public function ajax_clear_cache() {
         check_ajax_referer('queryra_cache', 'nonce');
 
+        // Capability first, state second. A nonce proves the request came from
+        // a page this user was served, not that this user may clear a cache —
+        // a subscriber with any Queryra screen open holds a valid one.
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Unauthorized');
             return;
         }
+
+        // The screen's own snapshot of stats and status goes too, so the page
+        // the owner lands on after this shows the result rather than the minute
+        // before it.
+        delete_transient(self::ADMIN_API_SNAPSHOT_KEY);
 
         // Invalidate every cached search by bumping the version salt that
         // is part of each cache key. This works regardless of where

@@ -1,0 +1,155 @@
+/*!
+ * Queryra Live Search — the suggestions panel.
+ *
+ * Deliberately plain and deliberately scoped. Every rule is prefixed, nothing
+ * touches the theme's own field, and no colour is hard-coded where the theme
+ * can supply one: the panel inherits the page's font and uses currentColor so
+ * it does not look pasted on. Appearance inside somebody else's header is the
+ * single biggest support bucket for plugins that do this (33 of 180 recent
+ * forum topics for the market leader), so the safest look is the quietest one.
+ */
+
+.queryra-ls {
+	position: absolute;
+	z-index: 99999;
+	box-sizing: border-box;
+	overflow-y: auto;
+	-webkit-overflow-scrolling: touch;
+	margin: 0;
+	padding: 0;
+	background: #fff;
+	/*
+	 * An explicit colour, not inherit: the panel is a child of <body>, so
+	 * inheriting would take a dark theme's light text onto this white surface
+	 * and leave it unreadable.
+	 */
+	color: #1d2327;
+	border: 1px solid rgba(0, 0, 0, .18);
+	border-radius: 4px;
+	box-shadow: 0 6px 24px rgba(0, 0, 0, .12);
+	font-size: 14px;
+	line-height: 1.4;
+	text-align: left;
+}
+
+.queryra-ls[hidden] {
+	display: none;
+}
+
+.queryra-ls__list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.queryra-ls__item {
+	margin: 0;
+	padding: 0;
+	border-bottom: 1px solid rgba(0, 0, 0, .06);
+}
+
+.queryra-ls__item:last-child {
+	border-bottom: 0;
+}
+
+.queryra-ls__link {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	/* 44px of height even without a thumbnail: a touch target, not a line. */
+	min-height: 44px;
+	padding: 6px 10px;
+	color: inherit;
+	text-decoration: none;
+}
+
+.queryra-ls__item.is-active .queryra-ls__link,
+.queryra-ls__link:hover,
+.queryra-ls__link:focus {
+	background: rgba(0, 0, 0, .05);
+	text-decoration: none;
+}
+
+/*
+ * The box is fixed here because the Store API response carries no image
+ * dimensions at all — there is nothing to put in width/height — and without a
+ * fixed box the rows jump as the thumbnails arrive.
+ */
+.queryra-ls__thumb {
+	flex: 0 0 40px;
+	width: 40px;
+	height: 40px;
+	object-fit: cover;
+	border-radius: 3px;
+}
+
+.queryra-ls__text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.queryra-ls__name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.queryra-ls__name mark {
+	padding: 0;
+	background: transparent;
+	color: inherit;
+	font-weight: 700;
+}
+
+.queryra-ls__price {
+	opacity: .7;
+	font-size: 13px;
+}
+
+.queryra-ls__none {
+	padding: 10px;
+	opacity: .7;
+}
+
+.queryra-ls__link--all {
+	font-weight: 600;
+}
+
+/* The live region: announced, never seen. */
+.queryra-ls__status {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* The shortcode's own field, for themes that render none. */
+.queryra-search-form {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+}
+
+/*
+ * 16px minimum, because below that iOS zooms the page when the field takes
+ * focus — a detail the established plugins only arrived at through bug reports.
+ */
+.queryra-search-field {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 16px;
+}
+
+/*
+ * No prefers-color-scheme block on purpose. That reports the VISITOR's system
+ * preference, not the shop's appearance — on the test shop it painted a dark
+ * panel under a light Astra page, which reads as broken rather than as dark
+ * mode. A theme that is genuinely dark gets a light panel, which is what every
+ * browser's own autocomplete does.
+ */

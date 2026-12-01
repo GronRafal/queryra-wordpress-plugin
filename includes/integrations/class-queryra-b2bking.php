@@ -74,46 +74,80 @@ class Queryra_B2BKing {
             $this->api = new Queryra_API();
         }
 
-        // Negative cache shared with the main search path: the API failed
-        // within the last minute, so go straight to B2BKing's native list
-        // instead of stalling the bulk order form on another doomed call.
-        if (get_transient('queryra_api_down')) {
-            return $all_ids;
+        // Cached first, and this is the whole point of the change: the main
+        // search path has kept results in a transient since 1.1, and this path
+        // had none at all, so every submission of the bulk order form was a
+        // paid search even when it repeated the one before it.
+        //
+        // What is cached is the ranking as the API returned it, BEFORE the
+        // visibility filter below. That filter is per-buyer — caching its
+        // output would serve one B2B group's products to another.
+        $cache_key = class_exists('Queryra_Search_Integration')
+            ? Queryra_Search_Integration::search_cache_key(array('b2bking', $term, self::SEARCH_LIMIT))
+            : '';
+        $ttl = class_exists('Queryra_Search_Integration')
+            ? Queryra_Search_Integration::search_cache_ttl()
+            : 0;
+
+        $queryra_ids = null;
+
+        if ($cache_key !== '') {
+            $cached = get_transient($cache_key);
+            if (is_array($cached)) {
+                $queryra_ids = $cached;
+            }
         }
 
-        $response = $this->api->search($term, self::SEARCH_LIMIT);
+        if ($queryra_ids === null) {
+            // Negative cache shared with the main search path: the API failed
+            // within the last minute, so go straight to B2BKing's native list
+            // instead of stalling the bulk order form on another doomed call.
+            if (get_transient('queryra_api_down')) {
+                return $all_ids;
+            }
 
-        // Fallback: API error or empty → native B2BKing list (never break UX).
-        if (is_wp_error($response) || empty($response['results']) || !is_array($response['results'])) {
-            // Emit telemetry only on real errors (not on a legitimate empty
-            // result set), so we see when Queryra's search call broke inside
-            // the B2BKing path without flooding the channel.
-            if (is_wp_error($response)) {
-                if (class_exists('Queryra_Analytics')) {
-                    Queryra_Analytics::report_error(array(
-                        'category'    => 'integration',
-                        'integration' => 'b2bking',
-                        'source'      => 'server',
-                        'stage'       => 'semantic_search',
-                        'code'        => $response->get_error_code(),
-                        'error'       => mb_substr((string) $response->get_error_message(), 0, 200),
-                    ));
+            $response = $this->api->search($term, self::SEARCH_LIMIT);
+
+            // Fallback: API error or empty → native B2BKing list (never break UX).
+            if (is_wp_error($response) || empty($response['results']) || !is_array($response['results'])) {
+                // Emit telemetry only on real errors (not on a legitimate empty
+                // result set), so we see when Queryra's search call broke inside
+                // the B2BKing path without flooding the channel.
+                if (is_wp_error($response)) {
+                    if (class_exists('Queryra_Analytics')) {
+                        Queryra_Analytics::report_error(array(
+                            'category'    => 'integration',
+                            'integration' => 'b2bking',
+                            'source'      => 'server',
+                            'stage'       => 'semantic_search',
+                            'code'        => $response->get_error_code(),
+                            'error'       => mb_substr((string) $response->get_error_message(), 0, 200),
+                        ));
+                    }
+                    // Same 60s back-off as the main search path.
+                    set_transient('queryra_api_down', 1, MINUTE_IN_SECONDS);
                 }
-                // Same 60s back-off as the main search path.
-                set_transient('queryra_api_down', 1, MINUTE_IN_SECONDS);
+                return $all_ids;
             }
-            return $all_ids;
-        }
 
-        // Map Queryra result IDs ("wp-123") → integer post IDs, preserving rank order.
-        $queryra_ids = array();
-        foreach ($response['results'] as $result) {
-            if (empty($result['id']) || strpos($result['id'], 'wp-') !== 0) {
-                continue;
+            // Map Queryra result IDs ("wp-123") → integer post IDs, preserving rank order.
+            $queryra_ids = array();
+            foreach ($response['results'] as $result) {
+                if (empty($result['id']) || strpos($result['id'], 'wp-') !== 0) {
+                    continue;
+                }
+                $pid = (int) substr($result['id'], 3);
+                if ($pid > 0) {
+                    $queryra_ids[] = $pid;
+                }
             }
-            $pid = (int) substr($result['id'], 3);
-            if ($pid > 0) {
-                $queryra_ids[] = $pid;
+
+            if ($cache_key !== '' && $ttl !== 0) {
+                set_transient(
+                    $cache_key,
+                    $queryra_ids,
+                    empty($queryra_ids) ? 5 * MINUTE_IN_SECONDS : ($ttl === -1 ? YEAR_IN_SECONDS * 10 : $ttl)
+                );
             }
         }
 
