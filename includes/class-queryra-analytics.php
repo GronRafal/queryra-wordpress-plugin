@@ -43,6 +43,24 @@ class Queryra_Analytics {
     const CONNECTED_OPTION = 'queryra_key_connected_at';
 
     /**
+     * Option holding where this install came from, recorded once at activation.
+     *
+     * Three fields and nothing else: which Add Plugins tab the owner activated
+     * from, what they typed into that screen's search box, and the language of
+     * their own admin account. Never a full address and never a domain — the
+     * Referer line is read, mapped to one of a fixed set of words, and thrown
+     * away. The three key names are fixed by the backend: the events panel and
+     * the database query read exactly install_tab, install_search_phrase and
+     * admin_locale.
+     */
+    const INSTALL_SOURCE_OPTION = 'queryra_install_source';
+
+    /**
+     * Longest search phrase we keep, in characters.
+     */
+    const INSTALL_PHRASE_MAX = 100;
+
+    /**
      * Record that a key just validated, once.
      *
      * Called from the success branch of the key validation rather than
@@ -85,6 +103,194 @@ class Queryra_Analytics {
         }
 
         return false;
+    }
+
+    /**
+     * Record where this activation came from, once.
+     *
+     * Called from activate(), which runs in the same request as the click on
+     * "Activate" — the only moment anything still names the screen the owner
+     * came from. The activate link itself carries nothing to work with
+     * (plugins.php?_wpnonce=...&action=activate&plugin=... has no tab and no
+     * search phrase), so the Referer header is the single carrier, measured
+     * through every install path on 2026-12-07.
+     *
+     * Written ONLY when the option is empty. Deactivating and activating again
+     * from the Plugins list would otherwise overwrite the real source with
+     * plugins-list and lose it for good — and a reinstall is exactly when that
+     * happens.
+     */
+    public static function record_install_source() {
+        // The opt-out comes first, and it stops the RECORDING, not just the
+        // sending. The readme promises this switch turns off everything
+        // described in its analytics section, and this field is described
+        // under that promise — so on a site that set it, the option is never
+        // written at all and there is nothing to leave later.
+        if (defined('QUERYRA_DISABLE_ANALYTICS') && QUERYRA_DISABLE_ANALYTICS) {
+            return;
+        }
+
+        if (get_option(self::INSTALL_SOURCE_OPTION)) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only header; the activation request itself is nonce-verified by core.
+        $referer = isset($_SERVER['HTTP_REFERER']) ? wp_unslash($_SERVER['HTTP_REFERER']) : '';
+
+        // No autoload: this is read twice in the life of an install (the
+        // activation report and the survey answer), so it has no business on
+        // every page load.
+        add_option(
+            self::INSTALL_SOURCE_OPTION,
+            self::parse_install_source($referer, get_user_locale()),
+            '',
+            false
+        );
+    }
+
+    /**
+     * Turn an activation Referer into the three fields we keep.
+     *
+     * Pure on purpose. Every branch is covered by
+     * tests/test-install-source.php against headers measured on a real
+     * WordPress, so the mapping can be checked without a browser.
+     *
+     * @param string $referer Raw Referer header; '' when there is none.
+     * @param string $locale  get_user_locale() — the ADMIN ACCOUNT's language.
+     *                        That is the one the plugin directory answers in,
+     *                        and it is not necessarily the site's language.
+     * @return array install_tab, install_search_phrase, admin_locale.
+     */
+    public static function parse_install_source($referer, $locale) {
+        $source = array(
+            'install_tab'           => 'none',
+            'install_search_phrase' => '',
+            'admin_locale'          => (string) $locale,
+        );
+
+        $referer = trim((string) $referer);
+        if ($referer === '') {
+            // No header at all: WP-CLI, a hosting installer, anything that is
+            // not a browser following a link. 'none' is a measured fact here,
+            // not a failure to parse.
+            return $source;
+        }
+
+        $path   = (string) wp_parse_url($referer, PHP_URL_PATH);
+        $query  = (string) wp_parse_url($referer, PHP_URL_QUERY);
+        $args   = array();
+        if ($query !== '') {
+            wp_parse_str($query, $args);
+        }
+        // basename(), so network/plugins.php lands on the same branch as
+        // plugins.php and a subdirectory install is not a special case.
+        $screen = strtolower(basename($path));
+        $action = isset($args['action']) ? sanitize_key($args['action']) : '';
+
+        if ($screen === 'update.php' && $action === 'upload-plugin') {
+            // A ZIP the owner uploaded. Worth telling apart from the
+            // directory, which is the whole reason this field exists.
+            $source['install_tab'] = 'upload';
+            return $source;
+        }
+
+        if ($screen === 'plugins.php') {
+            // Installed earlier, activated later from the list. The first
+            // source is unknowable by then — this says so rather than guessing.
+            $source['install_tab'] = 'plugins-list';
+            return $source;
+        }
+
+        if ($screen === 'plugin-install.php') {
+            $tab = isset($args['tab']) ? sanitize_key($args['tab']) : '';
+            if ($tab === '') {
+                // From the directory screen, tab unknown: core picks which tab
+                // to show when the parameter is absent, so naming one would be
+                // a guess. Its own value rather than 'other', because this IS
+                // a known origin — counted as 'other' it would share a bucket
+                // with the bare domain a strict Referrer-Policy leaves behind,
+                // and "came from the directory" is not "no idea where from".
+                $source['install_tab'] = 'plugin-install';
+                return $source;
+            }
+
+            $source['install_tab'] = $tab;
+            if ($tab === 'search') {
+                $source['install_search_phrase'] = self::clean_install_phrase(
+                    isset($args['s']) ? $args['s'] : ''
+                );
+            }
+            return $source;
+        }
+
+        $source['install_tab'] = 'other';
+        return $source;
+    }
+
+    /**
+     * The words typed into the directory's search box, as we keep them.
+     *
+     * Already decoded by wp_parse_str, so "produkt%C3%B3w" arrives as
+     * "produktów" and "+" as a space. Tags and control characters go, the ends
+     * are trimmed, and the result is cut to INSTALL_PHRASE_MAX CHARACTERS —
+     * characters, not bytes, so a Polish or Greek phrase is never cut through
+     * the middle of a letter.
+     *
+     * @param mixed $raw Value of `s` from the Referer query string.
+     * @return string
+     */
+    private static function clean_install_phrase($raw) {
+        $phrase = trim(sanitize_text_field(is_scalar($raw) ? (string) $raw : ''));
+        if ($phrase === '') {
+            return '';
+        }
+
+        if (function_exists('mb_substr')) {
+            return mb_substr($phrase, 0, self::INSTALL_PHRASE_MAX, 'UTF-8');
+        }
+
+        // No mbstring: cut on bytes, then drop whatever that left broken, so
+        // an invalid UTF-8 tail can never reach the JSON encoder.
+        return (string) wp_check_invalid_utf8(substr($phrase, 0, self::INSTALL_PHRASE_MAX), true);
+    }
+
+    /**
+     * The install-source fields, ready to merge into an event's meta.
+     *
+     * An EMPTY array when nothing was recorded — an install that was activated
+     * before this plugin version, where the header is simply not knowable
+     * afterwards. Reporting 'none' there would be a lie: 'none' means the
+     * header was measured and absent (WP-CLI), not that no record exists.
+     *
+     * Always an associative array, rebuilt key by key. The backend turns a
+     * meta that arrives as a JSON list into nothing at all, and a field at the
+     * top level of the payload is dropped without a word — these three only
+     * count inside meta, under exactly these names.
+     *
+     * @return array
+     */
+    public static function install_source_meta() {
+        // Checked here too, not only in record_install_source(): a site that
+        // added the switch AFTER activating already has the option, and the
+        // promise is that nothing of this leaves once the switch is on.
+        if (defined('QUERYRA_DISABLE_ANALYTICS') && QUERYRA_DISABLE_ANALYTICS) {
+            return array();
+        }
+
+        $source = get_option(self::INSTALL_SOURCE_OPTION);
+        if (!is_array($source) || !isset($source['install_tab'])) {
+            return array();
+        }
+
+        return array(
+            'install_tab'           => (string) $source['install_tab'],
+            'install_search_phrase' => isset($source['install_search_phrase'])
+                ? (string) $source['install_search_phrase']
+                : '',
+            'admin_locale'          => isset($source['admin_locale'])
+                ? (string) $source['admin_locale']
+                : '',
+        );
     }
 
     /**

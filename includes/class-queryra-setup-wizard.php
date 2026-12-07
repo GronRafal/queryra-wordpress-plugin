@@ -1088,6 +1088,20 @@ class Queryra_Setup_Wizard {
                     <p class="queryra-sp-helper">
                         This helps us make the plugin better for sites like yours. Your answer is optional and you can skip it.
                     </p>
+                    <?php
+                    // What else rides along with the answer, said where the
+                    // answer is given rather than only in the readme: the
+                    // person is about to submit a form, and something they did
+                    // not type goes with it. Shown only when there is in fact
+                    // something to send — an install upgraded from an earlier
+                    // version recorded nothing and would otherwise be told
+                    // about a field it does not have.
+                    if (class_exists('Queryra_Analytics') && Queryra_Analytics::install_source_meta()) :
+                    ?>
+                    <p class="queryra-sp-helper">
+                        <?php esc_html_e('Sent with your answer: how you found Queryra (the Add Plugins tab and search words, if known) and your admin language.', 'queryra-ai-search'); ?>
+                    </p>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -1249,13 +1263,19 @@ class Queryra_Setup_Wizard {
         // attaches it to the right install/account. All we keep on the site is
         // a flag saying it was already sent, so we don't ask twice.
         if (class_exists('Queryra_Analytics')) {
-            Queryra_Analytics::track('site_profile', array(
+            // The install-source fields travel with the ANSWER only — the
+            // other carrier, plugin_activated, waits for a working key, so
+            // this is the one that reaches an install with no account. The
+            // skip branch above deliberately does not get them: nobody
+            // submitted anything there, and the modal says what goes with an
+            // answer, not with a refusal to give one.
+            Queryra_Analytics::track('site_profile', array_merge(array(
                 'qualification_status' => 'submitted',
                 'site_profile'         => $profile,
                 'expectations'         => $expectations,
                 'site_profile_source'  => $source,
                 'site_profile_at'      => gmdate('c'),
-            ), true);
+            ), Queryra_Analytics::install_source_meta()), true);
         }
 
         update_option('queryra_site_profile_done', 1, false);

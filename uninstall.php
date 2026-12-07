@@ -89,6 +89,10 @@ function queryra_uninstall_cleanup() {
         'queryra_api_failures_at',
         'queryra_deactivation_feedback',
         'queryra_pending_activation_event',
+        // Where the install came from (tab, search words, admin language).
+        // Junk rather than kept: it describes one activation of an install
+        // that is going away, and a reinstall records its own.
+        'queryra_install_source',
         // Consecutive key-validation failures, driving the retry backoff.
         'queryra_api_key_validation_failures',
         // "The owner cleared the key on purpose" flag behind the standing notice.

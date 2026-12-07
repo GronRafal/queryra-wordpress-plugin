@@ -2,8 +2,8 @@
 Contributors: queryra, aisearch
 Tags: ai search, semantic search, woocommerce search, product search, live search
 Requires at least: 5.8
-Tested up to: 7.1
-Stable tag: 1.5.6
+Tested up to: 7.2
+Stable tag: 1.5.7
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -457,6 +457,147 @@ Yes. Queryra sends all public custom taxonomies (e.g. `book_genre`, `material`,
 `property_type`) to the AI search index in a `taxonomies` field, keyed by slug.
 Categories, tags, and the WooCommerce brand taxonomy continue to work as before.
 
+= What Queryra sends to the API =
+
+**Content indexing (posts, pages, products):**
+For every published, searchable item of the post types you enable (default:
+posts and pages; optionally products), Queryra sends:
+
+* Title, content, excerpt (HTML stripped)
+* Post type, permalink, featured image URL
+* Categories and tags (names only)
+* Text held in custom fields and page-builder layouts (ACF, Meta Box, Elementor, Beaver Builder, Breakdance, Oxygen) and in extra product tabs
+* Custom taxonomies: term names, keyed by taxonomy slug
+* For WooCommerce products: price, stock quantity, SKU, brand, short description, product attributes (e.g. Color, Size)
+* Featured/sticky flag (used to boost ranking of highlighted content)
+
+That's it. Queryra does not read private posts, drafts, password-protected
+posts, or products whose catalogue visibility keeps them out of search.
+Published content that another plugin gates when the page is rendered — a
+members-only page, for example — is indexed like any other published item, and
+that plugin still decides what a visitor is shown.
+
+**Search queries:**
+When a visitor types in your search box, Queryra sends the query text, the
+number of results to return, and any `filter_*` scope values present in the
+search URL (for example a category a visitor narrowed to). Nothing else about
+the visitor goes with it. If the visitor arrived at the results page from the
+last row of the Live Search dropdown, the request also carries `source=live`,
+which tells us that the row was used and nothing whatsoever about the visitor.
+Live Search itself sends nothing to us: it asks your own shop for matching
+products. The API returns matching post IDs, which WordPress
+then renders normally from your own database.
+
+**Account status:**
+When you open a Queryra screen in wp-admin, the plugin asks the API for your
+plan and index status and sends your API key, the anonymous install id, and the
+word `wp` to say which plugin is asking. This needs a key, so before you enter
+one there is no such request; the first one of all — the check that validates
+the key you just pasted — is made before any install id exists and carries
+none. A key issued through a partner referral also sends your site URL, because
+that is what the referral is for. Links from the plugin's screens to queryra.com
+carry the install id once there is one, so we can tell which installs our
+documentation serves.
+
+**Anonymous usage analytics:**
+Once an API key has been accepted, plugin lifecycle events (activation,
+deactivation, setup milestones and error reports) send: a randomly generated
+instance UUID (stored locally, no link to any user, and created by the first
+report allowed out — so a site that never connects never has one), WordPress
+version, PHP version, plugin
+version, WooCommerce active flag, whether AI search is switched on, which
+content types you enabled for indexing, counts of posts, pages, products and
+public custom post types, how many of them are indexable, the time of the
+event, and whether the site looks like a local, staging or production install
+(worked out from your site address, which is not itself sent). Events that
+report a problem also carry what went wrong — an HTTP status, which batch
+failed, the error text with hostnames, IP addresses, ports and file paths
+removed — capped so a large payload can never slow your site down. A problem is
+recorded in the plugin's own "Recent issues" list on your site whether or not
+anything is sent, so you can always see what broke even when we cannot. This
+helps us prioritize compatibility fixes. You can switch off everything
+described in this section, the two things you submit yourself included, by
+adding the following line to your wp-config.php:
+
+`define('QUERYRA_DISABLE_ANALYTICS', true);`
+
+**How you found Queryra (noted once, when you activate):**
+When you activate Queryra from the Add Plugins screen, the plugin notes which
+tab you came from, the words you typed into that screen's search box (if you
+used it) and your admin language. It keeps this on your site and sends it only
+with the activation report (after you connect your API key) or with your answer
+to the setup survey. This tells us which searches lead people to Queryra.
+Nothing about your shop's visitors is included, and no web address is stored.
+Installing from a ZIP file or activating later from the Plugins list leaves no
+search words to note: the plugin records only which of the two it was, and your
+admin language.
+
+**Site profile (optional, user-declared):**
+When the setup wizard opens you may optionally answer what kind of site you
+run and what you expect from search. Because you submit it yourself, your
+answer is sent once even if no key has been accepted yet, together with the
+same anonymous install facts the analytics paragraph lists. It is not stored on
+your site; only a small flag stays locally so the question is not asked twice.
+Skipping sends no answer. That you skipped is reported as an ordinary automatic
+event, so before a key has been accepted it is not sent at all. You can answer
+or update it at any time in Queryra → Settings.
+
+Your answer also carries the three fields described just above: which Add
+Plugins tab you activated from, the search words if there were any, and your
+admin language.
+
+**Deactivation feedback (optional):**
+If you choose to submit the feedback form when deactivating, your selected
+reason and comments are sent to Queryra together with your site URL, the
+plugin version and — only if you enter one — your email address for a reply.
+The same details are also e-mailed to our support address. Skipping the form
+sends no feedback content. The deactivation event that records whether the form
+was submitted, skipped or never shown is automatic, so on a site that never had
+a working key it is not sent.
+
+= What Queryra NEVER sends =
+
+* No visitor IP addresses
+* No user agents or browser fingerprints
+* No cookies or session identifiers
+* No customer accounts, emails, or order data
+* No browsing history or behavior tracking
+* No personally identifiable information (PII) about searchers or customers
+* No private, draft, password-protected or unpublished content
+* No products you have hidden from search (WooCommerce catalogue visibility "Hidden" or "Shop only")
+* Nothing at all, on its own, before you have connected a working API key
+
+= Your control as a store owner =
+
+* Choose which post types are indexed (Queryra → Settings)
+* Disable AI search anytime — WordPress falls back to native search
+* Deactivate the plugin — nothing further is sent, apart from the feedback form if you choose to fill it in
+* Delete indexed records from the Queryra dashboard
+
+= Security =
+
+Two places where you can check Queryra yourself:
+
+* [WPScan vulnerability database](https://wpscan.com/plugin/queryra-ai-search)
+* [Source code on GitHub](https://github.com/GronRafal/queryra-wordpress-plugin)
+
+**No third-party frontend scripts:** on public pages Queryra loads its own
+minimal stylesheet, prints a `generator` meta tag, and prints the JSON-LD
+described above, which you can switch off. No external JavaScript, no tracking
+pixels, no third-party CDN requests. Two scripts of its own can appear, both
+served from the plugin folder on your own site: a small inline snippet on
+B2BKing's bulk order form, which relabels B2BKing's own loading text, and —
+only if you switch on Live Search — the suggestions script, which loads the
+first time a visitor uses a search field and asks only your own WooCommerce
+store for matching products.
+
+**Responsible disclosure:** Found a security issue? Email
+contact@queryra.com. We will investigate on a best-effort basis and credit
+reporters in the changelog.
+
+**Full privacy policy:** [queryra.com/privacy](https://queryra.com/privacy?utm_source=b9f1ce71)
+
+
 == Screenshots ==
 
 1. Live search — instant product suggestions as the customer types, with a "Search with AI" row for the questions a product name cannot answer
@@ -543,134 +684,14 @@ control as the store owner.
 Automatic reports — activation, deactivation, setup milestones, error reports
 — wait until a key has been accepted at least once, and until then no install
 id is created either. The exceptions are the two things you fill in and submit
-yourself, both described below: the site profile answer and the deactivation
+yourself, both described in the FAQ: the site profile answer and the deactivation
 feedback form. Once a key has worked, reporting continues even if that key
 later expires or you remove it — that is when an error report is worth most.
 
-= What Queryra sends to the API =
-
-**Content indexing (posts, pages, products):**
-For every published, searchable item of the post types you enable (default:
-posts and pages; optionally products), Queryra sends:
-
-* Title, content, excerpt (HTML stripped)
-* Post type, permalink, featured image URL
-* Categories and tags (names only)
-* Text held in custom fields and page-builder layouts (ACF, Meta Box, Elementor, Beaver Builder, Breakdance, Oxygen) and in extra product tabs
-* Custom taxonomies: term names, keyed by taxonomy slug
-* For WooCommerce products: price, stock quantity, SKU, brand, short description, product attributes (e.g. Color, Size)
-* Featured/sticky flag (used to boost ranking of highlighted content)
-
-That's it. Queryra does not read private posts, drafts, password-protected
-posts, or products whose catalogue visibility keeps them out of search.
-Published content that another plugin gates when the page is rendered — a
-members-only page, for example — is indexed like any other published item, and
-that plugin still decides what a visitor is shown.
-
-**Search queries:**
-When a visitor types in your search box, Queryra sends the query text, the
-number of results to return, and any `filter_*` scope values present in the
-search URL (for example a category a visitor narrowed to). Nothing else about
-the visitor goes with it. If the visitor arrived at the results page from the
-last row of the Live Search dropdown, the request also carries `source=live`,
-which tells us that the row was used and nothing whatsoever about the visitor.
-Live Search itself sends nothing to us: it asks your own shop for matching
-products. The API returns matching post IDs, which WordPress
-then renders normally from your own database.
-
-**Account status:**
-When you open a Queryra screen in wp-admin, the plugin asks the API for your
-plan and index status and sends your API key, the anonymous install id, and the
-word `wp` to say which plugin is asking. This needs a key, so before you enter
-one there is no such request; the first one of all — the check that validates
-the key you just pasted — is made before any install id exists and carries
-none. A key issued through a partner referral also sends your site URL, because
-that is what the referral is for. Links from the plugin's screens to queryra.com
-carry the install id once there is one, so we can tell which installs our
-documentation serves.
-
-**Anonymous usage analytics:**
-Once an API key has been accepted, plugin lifecycle events (activation,
-deactivation, setup milestones and error reports) send: a randomly generated
-instance UUID (stored locally, no link to any user, and created by the first
-report allowed out — so a site that never connects never has one), WordPress
-version, PHP version, plugin
-version, WooCommerce active flag, whether AI search is switched on, which
-content types you enabled for indexing, counts of posts, pages, products and
-public custom post types, how many of them are indexable, the time of the
-event, and whether the site looks like a local, staging or production install
-(worked out from your site address, which is not itself sent). Events that
-report a problem also carry what went wrong — an HTTP status, which batch
-failed, the error text with hostnames, IP addresses, ports and file paths
-removed — capped so a large payload can never slow your site down. A problem is
-recorded in the plugin's own "Recent issues" list on your site whether or not
-anything is sent, so you can always see what broke even when we cannot. This
-helps us prioritize compatibility fixes. You can switch off everything
-described in this section, the two things you submit yourself included, by
-adding the following line to your wp-config.php:
-
-`define('QUERYRA_DISABLE_ANALYTICS', true);`
-
-**Site profile (optional, user-declared):**
-When the setup wizard opens you may optionally answer what kind of site you
-run and what you expect from search. Because you submit it yourself, your
-answer is sent once even if no key has been accepted yet, together with the
-same anonymous install facts the analytics paragraph lists. It is not stored on
-your site; only a small flag stays locally so the question is not asked twice.
-Skipping sends no answer. That you skipped is reported as an ordinary automatic
-event, so before a key has been accepted it is not sent at all. You can answer
-or update it at any time in Queryra → Settings.
-
-**Deactivation feedback (optional):**
-If you choose to submit the feedback form when deactivating, your selected
-reason and comments are sent to Queryra together with your site URL, the
-plugin version and — only if you enter one — your email address for a reply.
-The same details are also e-mailed to our support address. Skipping the form
-sends no feedback content. The deactivation event that records whether the form
-was submitted, skipped or never shown is automatic, so on a site that never had
-a working key it is not sent.
-
-= What Queryra NEVER sends =
-
-* No visitor IP addresses
-* No user agents or browser fingerprints
-* No cookies or session identifiers
-* No customer accounts, emails, or order data
-* No browsing history or behavior tracking
-* No personally identifiable information (PII) about searchers or customers
-* No private, draft, password-protected or unpublished content
-* No products you have hidden from search (WooCommerce catalogue visibility "Hidden" or "Shop only")
-* Nothing at all, on its own, before you have connected a working API key
-
-= Your control as a store owner =
-
-* Choose which post types are indexed (Queryra → Settings)
-* Disable AI search anytime — WordPress falls back to native search
-* Deactivate the plugin — nothing further is sent, apart from the feedback form if you choose to fill it in
-* Delete indexed records from the Queryra dashboard
-
-= Security =
-
-Two places where you can check Queryra yourself:
-
-* [WPScan vulnerability database](https://wpscan.com/plugin/queryra-ai-search)
-* [Source code on GitHub](https://github.com/GronRafal/queryra-wordpress-plugin)
-
-**No third-party frontend scripts:** on public pages Queryra loads its own
-minimal stylesheet, prints a `generator` meta tag, and prints the JSON-LD
-described above, which you can switch off. No external JavaScript, no tracking
-pixels, no third-party CDN requests. Two scripts of its own can appear, both
-served from the plugin folder on your own site: a small inline snippet on
-B2BKing's bulk order form, which relabels B2BKing's own loading text, and —
-only if you switch on Live Search — the suggestions script, which loads the
-first time a visitor uses a search field and asks only your own WooCommerce
-store for matching products.
-
-**Responsible disclosure:** Found a security issue? Email
-contact@queryra.com. We will investigate on a best-effort basis and credit
-reporters in the changelog.
-
-**Full privacy policy:** [queryra.com/privacy](https://queryra.com/privacy?utm_source=b9f1ce71)
+The full breakdown — what is sent, what is never sent, how to switch reporting
+off, and where to check the plugin yourself — is in the FAQ section of this
+page, under "What Queryra sends to the API". Full policy:
+[queryra.com/privacy](https://queryra.com/privacy?utm_source=b9f1ce71)
 
 == Additional Information ==
 

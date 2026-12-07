@@ -3,7 +3,7 @@
  * Plugin Name: Queryra AI Search for WooCommerce – Semantic Search
  * Plugin URI: https://queryra.com
  * Description: AI-powered semantic search for your WordPress content. Automatically sends posts, pages, and custom post types to Queryra.
- * Version: 1.5.6
+ * Version: 1.5.7
  * Author: Queryra
  * Author URI: https://queryra.com
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Plugin constants
-define('QUERYRA_VERSION', '1.5.6');
+define('QUERYRA_VERSION', '1.5.7');
 define('QUERYRA_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('QUERYRA_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('QUERYRA_PLUGIN_FILE', __FILE__);
@@ -768,7 +768,13 @@ class Queryra_Search {
 
         // Delete BEFORE sending: two concurrent requests must not both fire.
         delete_option('queryra_pending_activation_event');
-        Queryra_Analytics::track('plugin_activated');
+
+        // The install-source fields ride INSIDE meta: a field at the top level
+        // of the payload is dropped by the API without a word, and a new event
+        // name would be refused outright. An install activated before 1.5.7
+        // has nothing recorded and sends none of the three keys, rather than
+        // reporting an absence it never measured.
+        Queryra_Analytics::track('plugin_activated', Queryra_Analytics::install_source_meta());
     }
 
     /**
@@ -1345,6 +1351,14 @@ class Queryra_Search {
         // were silently missing from the events panel. Flag it here and
         // send on the first normal request instead (see init()).
         update_option('queryra_pending_activation_event', 1);
+
+        // Where this activation came from — read HERE and nowhere else,
+        // because this is the request that still carries the Referer naming
+        // the wp-admin screen the owner clicked "Activate" on. By the time the
+        // deferred event above goes out, that is long gone. Writes once and
+        // never overwrites, so a later activation from the Plugins list cannot
+        // erase the real first source.
+        Queryra_Analytics::record_install_source();
     }
 
     /**

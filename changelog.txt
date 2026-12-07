@@ -1,5 +1,26 @@
 *** Queryra – AI Semantic Search Changelog ***
 
+2026-12-07 - version 1.5.7
+* Added - Queryra now notes where an install came from, so we can tell which
+  searches in the WordPress plugin directory bring people here instead of
+  guessing which words are worth writing for. Activate the plugin from the Add
+  Plugins screen and three things are recorded on your site: which tab you were
+  on (search, popular, featured, the details window - or a ZIP you uploaded
+  yourself), the words you typed into that screen's search box if you used it,
+  and the language of your own admin account. No address, no domain, and
+  nothing whatsoever about your shop's visitors. It is written once, at the
+  first activation, so deactivating and activating again from the Plugins list
+  cannot overwrite the real source; it leaves your site only with the
+  activation report - which still waits for a working API key, as before - or
+  with the answer you submit to the setup survey, where the form now says so
+  under the questions. An install activated by WP-CLI or by a hosting
+  installer has no screen to read, so it records that fact and your admin
+  language and nothing else, and an install upgraded from an earlier version
+  sends none of this: the screen it came from is not knowable after the fact.
+  Setting QUERYRA_DISABLE_ANALYTICS in wp-config.php records nothing at all.
+  Deleting the plugin deletes this with the rest of Queryra's own rows. The
+  readme FAQ "What Queryra sends to the API" says it in full.
+
 2026-12-01 - version 1.5.6
 * Fixed (important) - the Setup Wizard ended by telling you AI search was ready
   when it was not. Its last step said "Setup Complete! ... AI-powered search is

@@ -1056,13 +1056,16 @@ class Queryra_Admin {
                 if (in_array($new_profile, $allowed_profiles, true)) {
                     // Answered via a visible, explicit control = consent, so
                     // this goes out whatever the key state is (third argument).
-                    Queryra_Analytics::track('site_profile', array(
+                    // Same event, same three install-source fields as the
+                    // wizard's answer — this is the same question, answered
+                    // later from Settings.
+                    Queryra_Analytics::track('site_profile', array_merge(array(
                         'qualification_status' => 'submitted',
                         'site_profile'         => $new_profile,
                         'expectations'         => array(),
                         'site_profile_source'  => 'settings',
                         'site_profile_at'      => gmdate('c'),
-                    ), true);
+                    ), Queryra_Analytics::install_source_meta()), true);
                     update_option('queryra_site_profile_done', 1, false);
                     $site_profile_saved = true;
                 }

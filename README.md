@@ -56,10 +56,9 @@ Keyword search matches strings, not meaning — that is a limitation of the meth
 
 * **Product Search** – Search by title, description, SKU, categories, tags, and attributes
 * **Smart Product Ranking** – AI understands which products best match the query
-* **Boost Control** – Promote high-margin products or slow-moving inventory
+* **Featured Products Rank Higher** – Products you mark as Featured in WooCommerce, and sticky posts, rank higher automatically. There is no per-product or per-category boost setting beyond that
 * **Live Search Results** – Instant AJAX-powered search suggestions
 * **Auto-Sync** – New products indexed automatically when published
-* **Smart Context Detection** – Automatically searches only products in WooCommerce shop pages, posts elsewhere
 * **Search Analytics** – See what customers search for, including zero-result queries. Find gaps in your inventory before customers leave
 
 ## Well-Suited for Any WooCommerce Store
@@ -95,7 +94,7 @@ Queryra also works with regular WordPress content — posts, pages, and custom p
 - 📊 **Admin Dashboard** - Monitor sync status and statistics
 - 🛠️ **Hooks & Filters** - `queryra_result_ids` (narrow results in PHP before they reach WordPress), `queryra_indexable_taxonomies`, `queryra_indexable_meta_content`, `queryra_validate_api_key`
 - ⚡ **Lightweight** - No bloat, follows WordPress coding standards
-- 🔌 **REST API Ready** - Full API for headless WordPress
+- 🔌 **Abilities API** - Exposes `queryra/semantic-search` as a discoverable ability, so AI agents and assistants on WordPress 7.0 can call it natively
 
 ## How It Works
 
@@ -136,7 +135,7 @@ cd /wp-content/plugins/
 
 ### 3. Configure Plugin
 
-1. Go to **Settings → Queryra** in WordPress admin
+1. Go to **Queryra** in the WordPress admin menu
 2. Paste your **API Key**
 3. Select which **Post Types** to sync (posts, pages, custom types)
 4. Enable **Auto Sync** (recommended)
