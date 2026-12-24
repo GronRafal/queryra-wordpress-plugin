@@ -83,6 +83,36 @@ else
     echo -e "${GREEN}✅ Git tag v$VERSION created${NC}"
 fi
 
+# Step 3b: GitHub release
+#
+# A pushed tag is not a release: GitHub's Releases page keeps offering whichever
+# RELEASE is newest, which is why it still pointed at v1.1.1 while tags ran to
+# v1.5.7. Everything here is guarded and nothing in it can stop the run: the
+# WordPress.org half below is the half that matters, and a missing gh, an
+# expired login or a release that already exists must not come between the tag
+# and the SVN commit.
+echo ""
+echo "Step 3b/6: GitHub release v$VERSION..."
+if ! command -v gh >/dev/null 2>&1; then
+    echo -e "${YELLOW}⚠️  gh is not installed, so no release was created. The tag is pushed.${NC}"
+    echo "    brew install gh && gh auth login — or do it by hand:"
+    echo "    https://github.com/GronRafal/queryra-wordpress-plugin/releases/new?tag=v$VERSION"
+elif gh release view "v$VERSION" >/dev/null 2>&1; then
+    echo -e "${YELLOW}⚠️  Release v$VERSION already exists. Left as it is.${NC}"
+else
+    # Release notes: this version's entry from changelog.txt, up to the next dated one.
+    NOTES_FILE=$(mktemp)
+    awk '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] - version /{if(++n==2)exit} n==1' \
+        "$PLUGIN_DIR/changelog.txt" > "$NOTES_FILE"
+
+    if [ -s "$NOTES_FILE" ] && gh release create "v$VERSION" --verify-tag --title "$VERSION" --notes-file "$NOTES_FILE"; then
+        echo -e "${GREEN}✅ GitHub release v$VERSION created, and now the latest one${NC}"
+    else
+        echo -e "${YELLOW}⚠️  Release not created. The tag is pushed; it can be made later.${NC}"
+    fi
+    rm -f "$NOTES_FILE"
+fi
+
 # Step 4: SVN update trunk
 echo ""
 echo "Step 4/6: SVN update trunk..."
@@ -112,6 +142,7 @@ rsync -av --delete \
     --exclude='.claude' \
     --exclude='tests' \
     --exclude='.distignore' \
+    --exclude='assets' \
     "$PLUGIN_DIR/" "$SVN_DIR/trunk/"
 
 # Restore readme.txt (WordPress.org needs it)

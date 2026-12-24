@@ -82,8 +82,8 @@ check('and the green state checks it too — found live: without this the card s
     . '"AI search is active" while the allowance was gone',
     preg_match('/\$can_search = \$plugin_enabled && \$has_synced && \$window_open && !\$searches_spent;/', $admin), 1);
 // The sentence lost its "This month's": the allowance period runs from the
-// account's registration date (point 12), not from the first of the month, so
-// naming a calendar month was a claim the plugin could not back up. It is also
+// last reset (point 12), not from the first of the month, so naming a calendar
+// month was a claim the plugin could not back up. It is also
 // translatable now, like every string added in this release.
 check('the exhausted state says what visitors get instead',
     strpos($admin, 'Searches are used up (%1$s of %2$s), so visitors get standard WordPress search') !== false, true);

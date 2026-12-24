@@ -589,9 +589,12 @@ class Queryra_API {
      *
      * @param string $query Search query
      * @param int $limit Maximum number of results (default: 20)
+     * @param array $filters Scope filters, dimension => value.
+     * @param string $source 'live' or 'assistant'; anything else is dropped.
+     * @param string $assistant Hostname the assistant claims, with source=assistant.
      * @return array Response with results
      */
-    public function search($query, $limit = 20, $filters = array(), $source = '') {
+    public function search($query, $limit = 20, $filters = array(), $source = '', $assistant = '') {
         if (empty($this->api_key)) {
             return new WP_Error('no_api_key', 'API key is required');
         }
@@ -605,13 +608,40 @@ class Queryra_API {
             'limit' => $limit
         );
 
-        // Where the search came from, when it came from the live-search
-        // dropdown's last row. Counted from our own web server's logs, which is
-        // why one literal value is enough — and why only that literal travels:
-        // the caller reads it from a URL anyone can write, so anything else is
+        // Where the search came from. Two values travel and no others:
+        //
+        //   live       the live-search dropdown's last row, read from a URL
+        //              anyone can write — which is why only the literal is
+        //              forwarded and anything else is dropped rather than
+        //              passed through.
+        //   assistant  an AI assistant searching the shop through WooCommerce
+        //              AI shopping (UCP).
+        //
+        // The API drops a source it does not know, so a third value here would
+        // be silently ignored rather than stored. Keeping the list closed on
+        // this side means that is never the way anyone finds out.
+        if ($source === 'live' || $source === 'assistant') {
+            $params['source'] = $source;
+        }
+
+        // Who the assistant says it is, and only alongside source=assistant.
+        //
+        // This is the host out of the `profile` parameter of the caller's
+        // UCP-Agent header — unverified by anyone, here or at the other end:
+        // an agent states it about itself and nothing proves it. It is the
+        // vendor's own published profile host, never a shopper's address, and
+        // it travels so the owner's Search History can say "an assistant asked
+        // this" with a name next to it instead of a bare flag.
+        //
+        // The shape is checked here as well as at the API, because a header is
+        // written by the caller: anything that is not a plain hostname is
         // dropped rather than forwarded.
-        if ($source === 'live') {
-            $params['source'] = 'live';
+        if ($source === 'assistant' && is_string($assistant) && $assistant !== '') {
+            $host = self::assistant_host($assistant);
+
+            if ($host !== '') {
+                $params['assistant'] = $host;
+            }
         }
 
         // Optional scope filters, forwarded verbatim as filter_<dimension>=<value>
@@ -651,6 +681,57 @@ class Queryra_API {
         $response = $this->request('GET', '/api/v1/search', $params, null, 8);
 
         return $response;
+    }
+
+    /**
+     * A plain hostname, or an empty string.
+     *
+     * Takes either a bare host or a URL and answers with the host in lower
+     * case. Everything else — a path, a port, something with a space in it, a
+     * label longer than the 253 characters DNS allows, an IP address — is not
+     * a hostname anyone can show in a panel next to a search, so it is
+     * dropped. An address rather than a name is dropped on purpose: a number
+     * identifies a machine, and this field is for saying which assistant
+     * vendor asked.
+     *
+     * @param string $value Host or URL as the caller stated it.
+     * @return string
+     */
+    public static function assistant_host($value) {
+        $value = trim((string) $value);
+
+        if ($value === '') {
+            return '';
+        }
+
+        // One reader for every shape the caller might state: a full URL, a
+        // bare host, a host with a port, a host with a path. Adding the
+        // scheme-relative prefix when there is none means wp_parse_url()
+        // answers with the host in all four cases — so a port and a path are
+        // removed rather than making the whole value fail validation below.
+        if (strpos($value, '//') !== 0 && strpos($value, '://') === false) {
+            $value = '//' . $value;
+        }
+
+        $value = (string) wp_parse_url($value, PHP_URL_HOST);
+        $value = strtolower(trim($value, '.'));
+
+        if ($value === '' || strlen($value) > 253) {
+            return '';
+        }
+
+        $valid = filter_var($value, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME);
+
+        if (!is_string($valid) || strpos($valid, '.') === false) {
+            return '';
+        }
+
+        // FILTER_VALIDATE_DOMAIN passes 127.0.0.1 and ::1 as hostnames.
+        if (filter_var($valid, FILTER_VALIDATE_IP)) {
+            return '';
+        }
+
+        return $valid;
     }
 
     /**

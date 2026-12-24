@@ -337,20 +337,27 @@ class Queryra_Dashboard_Widget {
     /**
      * The date this account's search allowance renews, formatted for the site.
      *
-     * The allowance period runs from the account's registration date, not from
-     * the first of the month, so "this month" was wrong for most accounts and
-     * the widget had no way to say anything better. `allowance_resets_at`
-     * (ISO-8601 UTC) is the API's answer to that.
+     * The allowance period runs from the last reset, not from the first of the
+     * month, so "this month" was wrong for most accounts and the widget had no
+     * way to say anything better. `allowance_resets_at` (ISO-8601 UTC) is the
+     * API's answer to that: the one date the plugin does not have to derive.
      *
      * Returns '' for every shape that is not a usable instant, which is the
      * whole point of doing this in one place: the field may be null, may be
      * absent on an older API, and isset() is false for null — so a null and a
      * missing field take the same branch without a second condition anywhere.
+     * A day that has already passed goes the same way, for the reason given at
+     * the comparison below.
+     *
+     * Public and static for the second caller: the settings panel shows the
+     * same two figures and must not reach its own verdict about what counts as
+     * a date — one reader, so the widget and the panel cannot print different
+     * renewal dates, or one of them a date and the other none.
      *
      * @param mixed $account Decoded /api/v1/records/stats body, or anything else.
      * @return string Localised date, or '' when the API did not say.
      */
-    private static function renewal_date($account) {
+    public static function renewal_date($account) {
         if (!is_array($account)
             || !isset($account['allowance_resets_at'])
             || !is_string($account['allowance_resets_at'])) {
@@ -369,6 +376,28 @@ class Queryra_Dashboard_Widget {
         // not a renewal date either — printing 1 January 1970 to an owner is
         // worse than printing nothing.
         if (!is_int($timestamp) || $timestamp <= 0) {
+            return '';
+        }
+
+        // A renewal date can arrive from cache rather than from the API: the
+        // `queryra_cached_stats` option is the last-known-good fallback and it
+        // never expires, so a site whose API has been unreachable since the
+        // period rolled over keeps serving the instant it last heard about.
+        // "Renewing on 11 December" read on the 12th is worse than saying
+        // nothing — it dates the figures beside it, which are just as stale —
+        // so a day that has gone drops the date and every sentence falls back
+        // to its form that names none. No extra API call to find that out.
+        //
+        // Compared by CALENDAR DAY in the site's timezone, not by instant: a
+        // plain '2026-12-18' parses to midnight, which is in the past for the
+        // whole of the day it names, and an owner reading "renewing on 18
+        // December" on the 18th is being told the truth. The healthy path
+        // cannot reach this branch anyway — the panel's snapshot is at most a
+        // minute old and the widget's account transient ten.
+        $today = wp_date('Y-m-d', time());
+        $day   = wp_date('Y-m-d', $timestamp);
+
+        if (is_string($today) && is_string($day) && $day < $today) {
             return '';
         }
 
@@ -794,8 +823,8 @@ class Queryra_Dashboard_Widget {
 
             // Empty unless the API said when the allowance renews. Both
             // sentences below drop the words "this month" without it: the
-            // period starts on the account's registration date, so naming a
-            // calendar month was a guess the plugin could not back up.
+            // period starts at the last reset, so naming a calendar month was a
+            // guess the plugin could not back up.
             $renews = self::renewal_date($account);
             ?>
             <?php if ($used !== null && $limit > 0): ?>

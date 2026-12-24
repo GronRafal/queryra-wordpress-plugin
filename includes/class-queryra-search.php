@@ -84,6 +84,19 @@ class Queryra_Search_Integration {
     const PAGINATION_TTL = 600;
 
     /**
+     * The instance that owns this site's search hooks.
+     *
+     * Kept so another surface can ask for a ranking — WooCommerce AI shopping
+     * does — without constructing a second one. The constructor is what
+     * attaches the hooks, so "just build one" would mean two copies of
+     * override_search() on pre_get_posts and two of remove_search_sql() on
+     * posts_search.
+     *
+     * @var Queryra_Search_Integration|null
+     */
+    private static $instance = null;
+
+    /**
      * API client
      */
     private $api;
@@ -115,6 +128,8 @@ class Queryra_Search_Integration {
      * Constructor
      */
     public function __construct() {
+        self::$instance = $this;
+
         $this->api = new Queryra_API();
 
         // Get cache duration from settings (default: 1 day)
@@ -371,21 +386,16 @@ class Queryra_Search_Integration {
         // switch is off or the index is empty. Placing it after any of those checks
         // would make it answer a different question.
         //
+        // It stays in THIS method, not in ranked_ids(), for the same reason: a
+        // search arriving from WooCommerce AI shopping is not a visitor using the
+        // site's search box, and recording it as one would make the figure answer
+        // a third question again.
+        //
         // Written once ever. On an install that has already recorded it this costs
         // one option read per search and nothing else; the option is autoload=false
         // and nothing on the front end reads it again.
         if ($search_term !== '' && !get_option(self::SEARCH_SEEN_OPTION)) {
             update_option(self::SEARCH_SEEN_OPTION, time(), false);
-        }
-
-        // Switched on AND connected, or WordPress handles this search.
-        if (!self::ai_search_is_live()) {
-            return;
-        }
-
-        // Empty search term - let WordPress handle
-        if (empty($search_term)) {
-            return;
         }
 
         // Scope filters from the request (filter_<dimension>=<value>). Forwarded
@@ -394,13 +404,134 @@ class Queryra_Search_Integration {
         // and can leave a handful of results out of the top matches.
         $filters = $this->get_request_filters();
 
+        // Did this search arrive from the live-search dropdown's last row?
+        // Only the one literal value is recognised and only that value is
+        // forwarded; the parameter comes from the address bar, so treating
+        // it as data to pass through would be forwarding a stranger's text.
+        //
+        // Plugin Check warns twice here with
+        // WordPress.Security.NonceVerification.Recommended, and those
+        // warnings stay — same reason as the $_GET['tab'] read in
+        // Queryra_Notices. This is a visitor's own search URL, not a form
+        // submission: there is nothing to verify, a visitor cannot carry a
+        // nonce, and the value is compared against a literal rather than
+        // used.
+        $from_live_row = (isset($_GET['source']) && $_GET['source'] === 'live') ? 'live' : '';
+
+        // Which page of this search is being asked for. Page one is a new
+        // search; anything beyond it is a continuation of one already made, and
+        // must be served from the same ranked list or it is not the same search.
+        $paged = max(1, (int) $query->get('paged'));
+
+        $ranked = $this->ranked_ids($search_term, $filters, $paged, $from_live_row);
+
+        // Null is "Queryra is not answering this one": the switch is off, the
+        // window is shut, the API failed, or nothing matched. The query is left
+        // exactly as WordPress built it, which is the keyword search.
+        if ($ranked === null) {
+            return;
+        }
+
+        // An empty list is the opposite — a decision. Only one thing produces
+        // it: a queryra_result_ids callback that removed everything. An empty
+        // post__in means "no restriction" to WP_Query, so it would show the
+        // entire site; array(0) is the honest reading of what the callback asked
+        // for.
+        if (empty($ranked)) {
+            $query->set('post__in', array(0));
+            return;
+        }
+
+        // === SIMPLE APPROACH ===
+        // Just set the IDs and let WordPress/WooCommerce handle everything else
+        // (pagination, posts_per_page, sorting display)
+
+        // Flag that we used AI search (for attribution footer)
+        $query->set('queryra_ai_used', true);
+
+        // Tell WordPress: only show these posts, in this exact order
+        $query->set('post__in', $ranked);
+        $query->set('orderby', 'post__in');
+
+        // We deliberately do NOT clear 's' — it stays in query_vars so
+        // themes can display "Search results for: foo" via get_search_query()
+        // and the search input retains the user's query. The SQL LIKE clause
+        // that 's' would normally produce is nullified by remove_search_sql()
+        // (posts_search filter) below, since AI has already done the matching.
+
+        // Backward-compat: keep this for any custom theme that already reads it.
+        $query->set('queryra_search_term', $search_term);
+    }
+
+    /**
+     * The instance this site's search runs through, or null before init().
+     *
+     * Deliberately does NOT build one when there is none: the constructor
+     * attaches hooks, so a lazy build here would double every search hook on
+     * whatever request happened to ask first. A caller that gets null leaves
+     * the request alone, which is the same answer it gets for every other
+     * reason Queryra cannot help.
+     *
+     * @return Queryra_Search_Integration|null
+     */
+    public static function instance() {
+        return (self::$instance instanceof self) ? self::$instance : null;
+    }
+
+    /**
+     * One phrase in, one ranked list of post IDs out.
+     *
+     * Everything between the search box and the API lives here: the plan
+     * pre-flight, the cache key, the in-flight marker, the outage backoff, the
+     * negative cache for phrases that matched nothing, and the ranking itself.
+     * It was the middle of override_search() until WooCommerce AI shopping
+     * needed the same answer for an AI assistant's request, and a second copy
+     * of this would have been a second set of cache keys, a second idea of what
+     * a shut window means, and two rankings for one phrase.
+     *
+     * Three outcomes, and the difference between the last two matters:
+     *
+     *  - null       the caller must not touch its query. Switched off, no key,
+     *               nothing indexed, window shut, API down, or the phrase
+     *               matched nothing. The host's own search answers.
+     *  - array()    the site's own queryra_result_ids callback removed
+     *               everything, so the answer is "no products", not "ask
+     *               WordPress". Callers turn this into post__in = array(0).
+     *  - non-empty  the ranked IDs, best match first.
+     *
+     * @param string $search_term Raw phrase, already unslashed.
+     * @param array  $filters     Scope filters, dimension => value.
+     * @param int    $paged       Which page of this search is being asked for.
+     * @param string $source      'live' for the live-search dropdown's last
+     *                            row, 'assistant' for a search arriving
+     *                            through WooCommerce AI shopping, otherwise
+     *                            empty. Nothing else travels.
+     * @param string $assistant   The hostname an assistant claims for itself,
+     *                            with source=assistant. Unverified, and
+     *                            dropped unless it is a plain hostname.
+     * @return array|null
+     */
+    public function ranked_ids($search_term, $filters = array(), $paged = 1, $source = '', $assistant = '') {
+        // Switched on AND connected, or the caller keeps what it already had.
+        if (!self::ai_search_is_live()) {
+            return null;
+        }
+
+        // Empty phrase — there is nothing to rank.
+        if (empty($search_term)) {
+            return null;
+        }
+
+        $paged = max(1, (int) $paged);
+
+
         // Get cached stats and status from WordPress DB (saved by admin page)
         $stats = get_option('queryra_cached_stats');
         $status = get_option('queryra_cached_status');
 
         // Pre-flight check: No synced records?
         if ($stats && isset($stats['synced_records']) && $stats['synced_records'] == 0) {
-            return; // No records in Queryra at all
+            return null; // No records in Queryra at all
         }
 
         // Cache key (unique per search term + scope filters). Salted with a
@@ -415,11 +546,6 @@ class Queryra_Search_Integration {
             $cache_parts[] = wp_json_encode($filters);
         }
         $cache_key = self::search_cache_key($cache_parts);
-
-        // Which page of this search is being asked for. Page one is a new
-        // search; anything beyond it is a continuation of one already made, and
-        // must be served from the same ranked list or it is not the same search.
-        $paged = max(1, (int) $query->get('paged'));
 
         // Check cache FIRST - even if stale, it's better than SQL
         $cached_ids = get_transient($cache_key);
@@ -436,7 +562,7 @@ class Queryra_Search_Integration {
         // without burning another API call. Misspelled queries repeat a
         // lot; without this marker each repeat costs a full API round-trip.
         if (is_array($cached_ids) && count($cached_ids) === 0) {
-            return;
+            return null;
         }
 
         // Another request is already asking for this exact term and nothing is
@@ -446,7 +572,7 @@ class Queryra_Search_Integration {
             $waited = $this->wait_for_inflight_result($cache_key);
 
             if ($waited === null) {
-                return; // No answer arrived, or the other request found nothing.
+                return null; // No answer arrived, or the other request found nothing.
             }
 
             $cached_ids = $waited;
@@ -455,13 +581,13 @@ class Queryra_Search_Integration {
         // Window shut: a cached answer, even a stale one, beats falling back to
         // keyword search — so only give up when there is nothing cached.
         if (self::window_closed($status) && !$cached_ids) {
-            return;
+            return null;
         }
 
         // If no cache, fetch from API
         if (!$cached_ids) {
             if (self::window_closed($status)) {
-                return; // Fallback to WordPress search
+                return null; // Fallback to WordPress search
             }
 
             // Negative cache: the API failed recently. Skip straight to the
@@ -471,7 +597,7 @@ class Queryra_Search_Integration {
             // depends on how many calls have failed in a row; see
             // api_backoff_seconds().
             if (get_transient('queryra_api_down')) {
-                return;
+                return null;
             }
 
             // One call per term, not one per concurrent visitor. Nothing is
@@ -492,21 +618,7 @@ class Queryra_Search_Integration {
             set_transient($inflight_key, 1, self::INFLIGHT_SECONDS);
 
             // Fetch all matching results from API (API filters by relevance threshold)
-            // Did this search arrive from the live-search dropdown's last row?
-            // Only the one literal value is recognised and only that value is
-            // forwarded; the parameter comes from the address bar, so treating
-            // it as data to pass through would be forwarding a stranger's text.
-            //
-            // Plugin Check warns twice here with
-            // WordPress.Security.NonceVerification.Recommended, and those
-            // warnings stay — same reason as the $_GET['tab'] read in
-            // Queryra_Notices. This is a visitor's own search URL, not a form
-            // submission: there is nothing to verify, a visitor cannot carry a
-            // nonce, and the value is compared against a literal rather than
-            // used.
-            $from_live_row = (isset($_GET['source']) && $_GET['source'] === 'live') ? 'live' : '';
-
-            $results = $this->api->search($search_term, 999, $filters, $from_live_row);
+            $results = $this->api->search($search_term, 999, $filters, $source, $assistant);
 
             // Released here, before any branch below returns, so no exit path
             // can leave the marker standing and no waiter is left watching a
@@ -591,7 +703,7 @@ class Queryra_Search_Integration {
                     set_transient('queryra_api_down', 1, $this->api_backoff_seconds($failures));
                 }
 
-                return; // Let WordPress handle search normally
+                return null; // Let WordPress handle search normally
             }
 
             // The call succeeded, so whatever was wrong has cleared. Collapse
@@ -609,7 +721,7 @@ class Queryra_Search_Integration {
                 if ($this->cache_duration !== 0) {
                     set_transient($cache_key, array(), 5 * MINUTE_IN_SECONDS);
                 }
-                return; // Let WordPress handle search normally
+                return null; // Let WordPress handle search normally
             }
 
             // Extract post IDs from results
@@ -641,7 +753,7 @@ class Queryra_Search_Integration {
                 if ($this->cache_duration !== 0) {
                     set_transient($cache_key, array(), 5 * MINUTE_IN_SECONDS);
                 }
-                return;
+                return null;
             }
 
             // Cache the results based on settings
@@ -661,10 +773,12 @@ class Queryra_Search_Integration {
             $cached_ids = $all_ids;
         }
 
-        // If no results from API, show empty
+
+        // Nothing to hand over. The paths above return null for "the API had
+        // nothing", so this is only reachable from a cached entry written empty
+        // by an older version of this code.
         if (empty($cached_ids)) {
-            $query->set('post__in', array(0));
-            return;
+            return null;
         }
 
         /**
@@ -679,6 +793,11 @@ class Queryra_Search_Integration {
          * may return 20 and the callback leave 3. Scoping before retrieval is
          * a separate matter.
          *
+         * Applies to every surface that asks for a ranking — the search page
+         * and WooCommerce AI shopping alike. Content a site hides from its own
+         * visitors is hidden from an AI assistant too, so this was never a
+         * filter to run on one surface and not the other.
+         *
          * Filter name suggested by @jonnwalker on the WordPress.org forum.
          *
          * @param array  $cached_ids  Ranked post IDs, best match first.
@@ -686,33 +805,14 @@ class Queryra_Search_Integration {
          */
         $cached_ids = apply_filters('queryra_result_ids', $cached_ids, $search_term);
 
-        // A callback that removed everything must yield NO results. An empty
-        // array in post__in means "no restriction" to WP_Query — it would show
-        // the entire site, the exact opposite of what the callback intended.
-        if (empty($cached_ids) || !is_array($cached_ids)) {
-            $query->set('post__in', array(0));
-            return;
+        // A callback that returned something other than an array is not an
+        // instruction anyone can follow; treat it as "removed everything",
+        // which is the safe reading — see the contract above.
+        if (!is_array($cached_ids)) {
+            return array();
         }
 
-        // === SIMPLE APPROACH ===
-        // Just set the IDs and let WordPress/WooCommerce handle everything else
-        // (pagination, posts_per_page, sorting display)
-
-        // Flag that we used AI search (for attribution footer)
-        $query->set('queryra_ai_used', true);
-
-        // Tell WordPress: only show these posts, in this exact order
-        $query->set('post__in', $cached_ids);
-        $query->set('orderby', 'post__in');
-
-        // We deliberately do NOT clear 's' — it stays in query_vars so
-        // themes can display "Search results for: foo" via get_search_query()
-        // and the search input retains the user's query. The SQL LIKE clause
-        // that 's' would normally produce is nullified by remove_search_sql()
-        // (posts_search filter) below, since AI has already done the matching.
-
-        // Backward-compat: keep this for any custom theme that already reads it.
-        $query->set('queryra_search_term', $search_term);
+        return $cached_ids;
     }
 
     /**

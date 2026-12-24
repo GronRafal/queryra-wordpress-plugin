@@ -266,6 +266,10 @@ class Queryra_Admin {
         ),
         'queryra_settings_woocommerce' => array(
             'queryra_post_types',
+            // Queryra results for WooCommerce AI shopping. Its tab, its form,
+            // so its group — the same rule the Live Search toggle follows
+            // below, and for the same reason.
+            'queryra_ucp_search',
         ),
         'queryra_settings_cache' => array(
             'queryra_cache_duration',
@@ -435,6 +439,15 @@ class Queryra_Admin {
                 'type' => 'string',
                 'sanitize_callback' => array('Queryra_Live_Search', 'sanitize_text'),
                 'default' => ''
+            ),
+            // Queryra results for AI assistants shopping through WooCommerce.
+            // Off by default, and stored as '1'/'' so a missing option means
+            // off: an update must not start spending a store's allowance on
+            // requests the owner has not agreed to answer.
+            'queryra_ucp_search' => array(
+                'type' => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+                'default' => false
             ),
             // "Powered by Queryra" credit link inside the structured data.
             // OFF by default per WP.org Guideline 10 (credit links must be opt-in
@@ -2203,6 +2216,71 @@ class Queryra_Admin {
 
                             </div>
 
+                            <?php
+                            // Queryra results for WooCommerce AI shopping (UCP).
+                            //
+                            // In the same form as the product switch above, so
+                            // the one Save button saves both, and in the same
+                            // settings group — see SETTINGS_GROUPS and
+                            // tests/test-point-04-settings-groups.php, which
+                            // reads the name="" attributes out of this file.
+                            $ucp_on        = class_exists('Queryra_UCP') && Queryra_UCP::is_enabled();
+                            $ucp_available = class_exists('Queryra_UCP') && Queryra_UCP::available();
+                            $ucp_ai_live   = class_exists('Queryra_Search_Integration')
+                                && Queryra_Search_Integration::ai_search_is_live();
+                            $ucp_count     = class_exists('Queryra_UCP') ? Queryra_UCP::count_sentence() : '';
+                            ?>
+                            <div class="queryra-card">
+                                <h2>
+                                    <span class="dashicons dashicons-superhero-alt" style="font-size: 24px; width: 24px; height: 24px; margin-right: 8px;"></span>
+                                    <?php esc_html_e('AI shopping results', 'queryra-ai-search'); ?>
+                                </h2>
+
+                                <table class="form-table">
+                                    <tr>
+                                        <th scope="row"><?php esc_html_e('AI shopping results', 'queryra-ai-search'); ?></th>
+                                        <td>
+                                            <?php
+                                            // The hidden companion is what lets an unchecked box
+                                            // submit a value; without it the switch can be turned
+                                            // on and never off.
+                                            ?>
+                                            <input type="hidden" name="queryra_ucp_search" value="0">
+                                            <label>
+                                                <input type="checkbox"
+                                                       name="queryra_ucp_search"
+                                                       value="1"
+                                                       <?php checked($ucp_on, true); ?>>
+                                                <strong><?php esc_html_e('Answer AI assistants with Queryra results', 'queryra-ai-search'); ?></strong>
+                                            </label>
+                                            <p class="description" style="margin-top: 8px;">
+                                                <?php esc_html_e('When AI assistants search your store through WooCommerce AI shopping, show them Queryra results. These searches count toward your plan.', 'queryra-ai-search'); ?>
+                                            </p>
+
+                                            <?php if (!$ucp_available): ?>
+                                                <p class="description" style="margin-top: 10px; padding: 8px 10px; background: #fcf9e8; border-left: 3px solid #dba617;">
+                                                    <?php esc_html_e('AI shopping is off in WooCommerce, so no assistant can reach your catalogue yet. Turn it on first, under WooCommerce → Settings → AI tools → AI shopping. Until then this switch has no effect.', 'queryra-ai-search'); ?>
+                                                </p>
+                                            <?php elseif (!$ucp_ai_live): ?>
+                                                <p class="description" style="margin-top: 10px; padding: 8px 10px; background: #fcf9e8; border-left: 3px solid #dba617;">
+                                                    <?php esc_html_e('These are the same results your own search box serves, so this needs AI search switched on and an API key. Without both, assistants keep getting WooCommerce results.', 'queryra-ai-search'); ?>
+                                                </p>
+                                            <?php endif; ?>
+
+                                            <?php if ($ucp_count !== ''): ?>
+                                                <p class="description" style="margin-top: 10px;">
+                                                    <strong><?php echo esc_html($ucp_count); ?></strong>
+                                                </p>
+                                            <?php endif; ?>
+
+                                            <p class="description" style="margin-top: 10px;">
+                                                <?php esc_html_e('Needs WooCommerce 11.4 or newer. With this off, assistants are matched against product titles and SKUs by WooCommerce, exactly as they are today.', 'queryra-ai-search'); ?>
+                                            </p>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </div>
+
                             <?php submit_button('Save Settings'); ?>
                         </form>
                     <?php else: ?>
@@ -2675,6 +2753,17 @@ class Queryra_Admin {
                             $searches_low   = $searches_known
                                 && (($searches_used * 100) >= ($searches_limit * self::SEARCH_USAGE_WARN_PERCENT));
 
+                            // When the allowance renews, read from the same
+                            // /records/stats body through the widget's reader rather
+                            // than parsed again here: the panel and the widget then
+                            // cannot print different dates, or one of them a date and
+                            // the other none. '' whenever the API did not say — every
+                            // sentence below has a form that names no date, which is
+                            // the whole reason the old "this month" had to go.
+                            $searches_renews = ($searches_known && class_exists('Queryra_Dashboard_Widget'))
+                                ? Queryra_Dashboard_Widget::renewal_date($stats)
+                                : '';
+
                             // A spent allowance is as much a reason for visitors to be
                             // getting WordPress search as a shut window is. Leaving it out
                             // of this condition is what let the card say "active" while
@@ -2785,12 +2874,27 @@ class Queryra_Admin {
                                         <!-- The ceiling, said out loud. Without this the
                                              owner's first sign is results getting worse. -->
                                         <p style="margin: 0 0 5px 0; font-size: 13px; color: #646970;">
-                                            • <?php echo esc_html(sprintf(
-                                                /* translators: 1: searches used, 2: the allowance. */
-                                                __('Searches are used up (%1$s of %2$s), so visitors get standard WordPress search until the allowance resets.', 'queryra-ai-search'),
-                                                number_format_i18n($searches_used),
-                                                number_format_i18n($searches_limit)
-                                            )); ?>
+                                            • <?php
+                                            // The dated form is the widget's own sentence,
+                                            // word for word, so its translations apply here
+                                            // too. The dateless one below is this screen's
+                                            // existing string, left exactly as it was: it is
+                                            // already translated in several locales and a
+                                            // reworded msgid would throw all of that away.
+                                            echo esc_html($searches_renews !== ''
+                                                ? sprintf(
+                                                    /* translators: 1: searches used, 2: the allowance, 3: the date the allowance renews. */
+                                                    __('Searches are used up (%1$s of %2$s). Visitors get standard WordPress search until your allowance renews on %3$s.', 'queryra-ai-search'),
+                                                    number_format_i18n($searches_used),
+                                                    number_format_i18n($searches_limit),
+                                                    $searches_renews
+                                                )
+                                                : sprintf(
+                                                    /* translators: 1: searches used, 2: the allowance. */
+                                                    __('Searches are used up (%1$s of %2$s), so visitors get standard WordPress search until the allowance resets.', 'queryra-ai-search'),
+                                                    number_format_i18n($searches_used),
+                                                    number_format_i18n($searches_limit)
+                                                )); ?>
                                             <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing')); ?>" target="_blank" rel="noopener"><?php esc_html_e('See plans', 'queryra-ai-search'); ?></a>
                                         </p>
                                     <?php endif; ?>
@@ -2836,7 +2940,26 @@ class Queryra_Admin {
                                 <?php if ($searches_known): ?>
                                     <p style="margin: 0 0 5px 0; color: #646970;">
                                         <span class="dashicons dashicons-<?php echo $searches_low ? 'warning' : 'yes'; ?>" style="font-size: 14px; width: 14px; height: 14px; color: <?php echo $searches_low ? '#f0b849' : '#46b450'; ?>;"></span>
-                                        Searches: <?php echo esc_html(sprintf('%s of %s this month', number_format($searches_used), number_format($searches_limit))); ?>
+                                        <?php
+                                        // Was "Searches: X of Y this month" — hardcoded
+                                        // English AND a calendar claim nothing backed.
+                                        // Both sentences are the widget's, word for word,
+                                        // so the two screens read alike and the existing
+                                        // translations carry over untouched.
+                                        echo esc_html($searches_renews !== ''
+                                            ? sprintf(
+                                                /* translators: 1: searches used, 2: the allowance, 3: the date the allowance renews. */
+                                                __('%1$s of %2$s searches used, renewing on %3$s', 'queryra-ai-search'),
+                                                number_format_i18n($searches_used),
+                                                number_format_i18n($searches_limit),
+                                                $searches_renews
+                                            )
+                                            : sprintf(
+                                                /* translators: 1: searches used, 2: the allowance. */
+                                                __('%1$s of %2$s searches used', 'queryra-ai-search'),
+                                                number_format_i18n($searches_used),
+                                                number_format_i18n($searches_limit)
+                                            )); ?>
                                     </p>
                                 <?php endif; ?>
                                 <?php if (!$window_open): ?>

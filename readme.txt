@@ -3,7 +3,7 @@ Contributors: queryra, aisearch
 Tags: ai search, semantic search, woocommerce search, product search, live search
 Requires at least: 5.8
 Tested up to: 7.2
-Stable tag: 1.5.7
+Stable tag: 1.5.8
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -32,6 +32,22 @@ Your customer leaves. Sale lost. This happens every day.
 👉 **[See Queryra running →](https://queryra.com/showcase?utm_source=b9f1ce71)** — technology demos
 on WordPress and WooCommerce, plus real customer stores using it in production.
 One demo carries 220+ products across 10 brands. Your store could be on this page.
+
+= AI Assistants Can Search Your Store Too =
+
+WooCommerce can now let AI assistants search your catalogue. On its own, that search only
+checks product titles and SKUs. Ask it for "something to keep my head warm" and it finds
+nothing, even with a beanie in stock.
+
+Switch on **AI shopping results** and assistants get the same results as your own search box,
+matched by meaning.
+
+* We tried 12 everyday searches on WooCommerce's sample products. WooCommerce alone found
+nothing for 10 of them. With Queryra, every one returned products.
+* Search History marks these searches as "AI assistant", so you can see what they ask for.
+* A fifth of your monthly searches is always kept for your own shoppers.
+* Off by default. Turn it on in Queryra → WooCommerce. Needs WooCommerce 11.4 or newer with its
+own AI shopping option switched on.
 
 = What is AI Search for WooCommerce? =
 
@@ -321,6 +337,16 @@ what the customer typed — that search is the one that counts. If your theme re
 no search field of its own, place one with the `[queryra_search]` shortcode.
 
 
+= Can AI assistants search my WooCommerce store with Queryra? =
+
+Yes, from version 1.5.8. First allow it in WooCommerce → Settings → AI tools → AI shopping
+(WooCommerce 11.4 or newer), then switch on "AI shopping results" in Queryra → WooCommerce.
+Assistants that search your store this way then get Queryra's results, matched by meaning. These
+searches count toward your plan. If Queryra cannot answer, for example when your searches are used
+up, they get the standard WooCommerce results. Which assistants use WooCommerce AI shopping is up
+to the companies behind them, so we cannot promise a particular one.
+
+
 = Does AI Search work for B2B and wholesale stores? =
 Yes. AI Search includes a native B2BKing integration starting in version 1.4.1.
 The bulk order form's keyword search is replaced with semantic AI product search
@@ -484,6 +510,9 @@ search URL (for example a category a visitor narrowed to). Nothing else about
 the visitor goes with it. If the visitor arrived at the results page from the
 last row of the Live Search dropdown, the request also carries `source=live`,
 which tells us that the row was used and nothing whatsoever about the visitor.
+A search that arrives from an AI assistant through WooCommerce AI shopping
+carries `source=assistant`, and the hostname the assistant publishes for itself
+when it sends one - unverified, and never anything about a shopper.
 Live Search itself sends nothing to us: it asks your own shop for matching
 products. The API returns matching post IDs, which WordPress
 then renders normally from your own database.
@@ -610,6 +639,19 @@ reporters in the changelog.
 
 == Changelog ==
 
+= 1.5.8 =
+* Added: **AI shopping results**. AI assistants that search your store through WooCommerce AI
+shopping can now find products by meaning, not only by title and SKU. Off by default; switch it on
+in Queryra → WooCommerce. Needs WooCommerce 11.4 or newer. Search History marks these searches as
+"AI assistant" and shows the domain the assistant gives for itself, which nobody verifies.
+* Added: the settings page now shows when your searches renew.
+* Fixed: an out-of-date renewal date is no longer shown.
+
+= 1.5.7 =
+* Added: Queryra notes where the plugin was installed from: the tab on the Add Plugins screen, the
+words typed into its search box and your admin language. Nothing about your shop's visitors. The FAQ
+"What Queryra sends to the API" has the details, including how to switch it off.
+
 = 1.5.6 =
 * Added: the Setup Wizard now ends with a **Turn on AI search** button, instead of saying setup
 was complete while search was still switched off. And when your content is imported and indexed
@@ -667,6 +709,11 @@ not exist.
 For the full changelog history, see changelog.txt.
 
 == Upgrade Notice ==
+
+= 1.5.8 =
+AI assistants that search your store through WooCommerce AI shopping can now get Queryra results,
+matched by meaning instead of only titles and SKUs. Off by default: switch it on in Queryra →
+WooCommerce. Needs WooCommerce 11.4 or newer.
 
 = 1.5.6 =
 Adds Live Search: product suggestions as customers type, matched in your own shop, off by default.

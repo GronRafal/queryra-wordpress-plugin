@@ -2,8 +2,8 @@
 /**
  * Point 12 — the allowance line says WHEN the allowance renews.
  *
- * The period runs from the account's registration date, not from the first of
- * the month, so "this month" was a calendar claim the plugin could not back up.
+ * The period runs from the last reset, not from the first of the month, so
+ * "this month" was a calendar claim the plugin could not back up.
  * The API now sends `allowance_resets_at` (ISO-8601 UTC) on
  * /api/v1/records/stats, and it MAY be null — an account whose period the
  * backend cannot name yet gets null rather than a guess.
@@ -37,13 +37,20 @@ echo "--- what counts as a date ---\n";
 // same instant rendered with the site's date_format.
 queryra_reset(array('date_format' => 'j F Y'));
 
-check('an ISO-8601 UTC instant',        renews_for('2026-12-18T00:00:00Z'), '18 December 2026');
-check('with an offset',                 renews_for('2026-12-18T02:00:00+02:00'), '18 December 2026');
-check('a plain date',                   renews_for('2026-12-18'), '18 December 2026');
-check('the site date format is used',   (function () {
+// A renewal day that is still ahead whichever day this test runs on. A fixed
+// date would pass until it arrived and then fail for good: the reader drops a
+// day that has already gone — see the stale-cache section below — and that is
+// a rule the test suite has to be able to state without rotting.
+$SOON      = gmdate('Y-m-d', time() + 7 * 86400);
+$SOON_LONG = gmdate('j F Y', (int) strtotime($SOON . 'T00:00:00Z'));
+
+check('an ISO-8601 UTC instant',        renews_for($SOON . 'T00:00:00Z'), $SOON_LONG);
+check('with an offset',                 renews_for($SOON . 'T02:00:00+02:00'), $SOON_LONG);
+check('a plain date',                   renews_for($SOON), $SOON_LONG);
+check('the site date format is used',   (function () use ($SOON) {
     $GLOBALS['q_options']['date_format'] = 'Y-m-d';
-    return renews_for('2026-12-18T00:00:00Z');
-})(), '2026-12-18');
+    return renews_for($SOON . 'T00:00:00Z');
+})(), $SOON);
 
 queryra_reset(array('date_format' => 'j F Y'));
 
@@ -59,6 +66,32 @@ check('an array',                 renews_for(array('2026-12-18')), '');
 check('a boolean',                renews_for(true), '');
 check('the unix epoch is not a renewal date', renews_for('1970-01-01T00:00:00Z'), '');
 check('nor is a negative instant', renews_for('1969-07-20T20:17:00Z'), '');
+
+echo "--- a date the cache kept past its day ---\n";
+
+// The one case where a real instant is the wrong thing to print. The
+// `queryra_cached_stats` option is the last-known-good fallback, it never
+// expires, and it is served whenever the API cannot be reached — so a site
+// that lost its connection before the period rolled over keeps offering the
+// date that has since gone by. Dropping it needs no second API call: the
+// sentences already have a form that names no date.
+queryra_reset(array('date_format' => 'j F Y'));
+
+check('yesterday is not a renewal date',
+    renews_for(gmdate('Y-m-d', time() - 86400) . 'T00:00:00Z'), '');
+check('nor is last week',
+    renews_for(gmdate('Y-m-d\TH:i:s\Z', time() - 7 * 86400)), '');
+check('nor a date-only value from before today',
+    renews_for(gmdate('Y-m-d', time() - 3 * 86400)), '');
+
+// Deliberately a calendar day, not an instant: midnight today is already past
+// by the time most owners look at the screen, and "renewing on <today>" is
+// true all day.
+check('today still counts, whatever o\'clock it is',
+    renews_for(gmdate('Y-m-d') . 'T00:00:00Z'), gmdate('j F Y'));
+check('and so does tomorrow',
+    renews_for(gmdate('Y-m-d', time() + 86400) . 'T00:00:00Z'),
+    gmdate('j F Y', time() + 86400));
 
 echo "--- the sentence the owner reads ---\n";
 
@@ -92,11 +125,21 @@ function says($haystack, $needle) {
 $with_date = widget_says(array(
     'searches_this_month' => 120,
     'searches_limit'      => 1000,
-    'allowance_resets_at' => '2026-12-18T00:00:00Z',
+    'allowance_resets_at' => $SOON . 'T00:00:00Z',
 ));
 check('used-of-limit is still there',  says($with_date, '120 of 1,000 searches used'), true);
-check('and now names the date',        says($with_date, 'renewing on 18 December 2026'), true);
+check('and now names the date',        says($with_date, 'renewing on ' . $SOON_LONG), true);
 check('the calendar-month claim is gone', says($with_date, 'this month'), false);
+
+$stale_date = widget_says(array(
+    'searches_this_month' => 120,
+    'searches_limit'      => 1000,
+    'allowance_resets_at' => gmdate('Y-m-d\T00:00:00\Z', time() - 2 * 86400),
+));
+check('a date the cache kept too long is not printed',
+    says($stale_date, 'renewing on'), false);
+check('the figures beside it still are',
+    says($stale_date, '120 of 1,000 searches used'), true);
 
 $no_date = widget_says(array(
     'searches_this_month' => 120,
@@ -110,10 +153,10 @@ check('and still no "this month"',        says($no_date, 'this month'), false);
 $spent_with_date = widget_says(array(
     'searches_this_month' => 1000,
     'searches_limit'      => 1000,
-    'allowance_resets_at' => '2026-12-18T00:00:00Z',
+    'allowance_resets_at' => $SOON . 'T00:00:00Z',
 ));
 check('a spent allowance says so',    says($spent_with_date, 'Searches are used up (1,000 of 1,000)'), true);
-check('and when it comes back',       says($spent_with_date, 'renews on 18 December 2026'), true);
+check('and when it comes back',       says($spent_with_date, 'renews on ' . $SOON_LONG), true);
 check('with the route to plans',      says($spent_with_date, 'See plans'), true);
 check('and no "This month\'s"',       says($spent_with_date, 'This month'), false);
 

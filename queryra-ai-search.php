@@ -3,7 +3,7 @@
  * Plugin Name: Queryra AI Search for WooCommerce – Semantic Search
  * Plugin URI: https://queryra.com
  * Description: AI-powered semantic search for your WordPress content. Automatically sends posts, pages, and custom post types to Queryra.
- * Version: 1.5.7
+ * Version: 1.5.8
  * Author: Queryra
  * Author URI: https://queryra.com
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Plugin constants
-define('QUERYRA_VERSION', '1.5.7');
+define('QUERYRA_VERSION', '1.5.8');
 define('QUERYRA_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('QUERYRA_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('QUERYRA_PLUGIN_FILE', __FILE__);
@@ -38,6 +38,7 @@ require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-postmeta.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-dashboard-widget.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-notices.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-live-search.php';
+require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-ucp.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/integrations/class-queryra-integration-loader.php';
 
 // WordPress 7.0+ optional integrations.
@@ -699,6 +700,18 @@ class Queryra_Search {
         // data (see Queryra_Live_Search for why only the AI row needs one).
         if (Queryra_Live_Search::is_enabled()) {
             new Queryra_Live_Search();
+        }
+
+        // Queryra results for WooCommerce AI shopping (UCP).
+        //
+        // Constructed only where WooCommerce actually serves those routes, so a
+        // blog, a store on WooCommerce below 11.3, and a store with AI shopping
+        // switched off all parse this file and attach nothing. The owner's own
+        // switch is checked inside, not here: the class counts how many AI
+        // shopping searches arrive even while it is off, which is the only way
+        // an owner can find out that anything is asking.
+        if (Queryra_UCP::available()) {
+            new Queryra_UCP();
         }
 
         // Third-party plugin integrations (B2BKing, etc.). The loader only

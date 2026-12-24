@@ -343,6 +343,18 @@ class Queryra_Analytics {
             // no visitors? Those need opposite responses (onboarding vs
             // marketing), and nothing on the backend can tell them apart.
             'ai_search_enabled'  => get_option('queryra_ai_search') === '1',
+            // Whether this store answers AI assistants shopping through
+            // WooCommerce, and how many such searches reached it this month.
+            // Two fields for one question nobody can answer today: is anything
+            // out there asking, and did any owner switch this on? The count is
+            // the store's own local tally — a number and nothing else, no
+            // phrases and no addresses — and it is counted whether the switch
+            // is on or off, so a zero here means "nothing asked", not "nothing
+            // was answered". Both ride the existing payload: the opt-out above
+            // covers them like everything else, and an install that sends no
+            // telemetry sends none of this.
+            'ucp_results_enabled' => class_exists('Queryra_UCP') && Queryra_UCP::is_enabled(),
+            'ucp_searches_month'  => class_exists('Queryra_UCP') ? Queryra_UCP::searches_this_month() : 0,
             'products_count'     => self::count_products(),
             'posts_count'        => self::count_posts(),
             'pages_count'        => self::count_pages(),

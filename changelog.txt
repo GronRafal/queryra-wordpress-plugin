@@ -1,5 +1,16 @@
 *** Queryra – AI Semantic Search Changelog ***
 
+2026-12-24 - version 1.5.8
+* Added - Queryra results for WooCommerce AI shopping (UCP). AI assistants can
+  now find products by meaning, not only by title and SKU. Off by default,
+  needs WooCommerce 11.4 or newer. With it on, a search made by an assistant is
+  marked as one in your Search History, with the domain the assistant gives for
+  itself next to it, which nobody verifies.
+* Added - The settings page now shows when your searches renew, the same date
+  as the dashboard widget.
+* Fixed - If the renewal date is out of date (for example when Queryra could
+  not be reached), it is no longer shown.
+
 2026-12-07 - version 1.5.7
 * Added - Queryra now notes where an install came from, so we can tell which
   searches in the WordPress plugin directory bring people here instead of
