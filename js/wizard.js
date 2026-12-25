@@ -425,6 +425,7 @@ jQuery(document).ready(function($) {
                     '<span class="dashicons dashicons-yes-alt" style="font-size: 20px; width: 20px; height: 20px;"></span> ' +
                     withLink(sentence, fallback) + '</h4>'
                 );
+                $('#queryra-test-note').hide();
                 return;
             }
 
@@ -509,7 +510,6 @@ jQuery(document).ready(function($) {
                             var bgColor = index % 2 === 0 ? '#ffffff' : '#f9f9f9';
                             html += '<div style="display: flex; justify-content: space-between; padding: 12px 15px; border-bottom: 1px solid #f0f0f1; background: ' + bgColor + ';">';
                             html += '<span style="font-weight: 500; color: #1d2327;">' + escapeHtml(item.name) + '</span>';
-                            html += '<span style="color: #2271b1; font-weight: 600;">' + escapeHtml(item.score) + '</span>';
                             html += '</div>';
                         });
 

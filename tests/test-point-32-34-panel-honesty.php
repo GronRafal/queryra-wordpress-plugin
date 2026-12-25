@@ -64,7 +64,7 @@ check('the step looks at the index',
 check('nothing arrived has its own state',
     strpos($wizard, 'Nothing has reached Queryra yet') !== false, true);
 check('arrived but unindexed has its own state',
-    strpos($wizard, 'Your content arrived, but is not indexed yet') !== false, true);
+    strpos($wizard, 'Your content arrived, but AI has not read it yet') !== false, true);
 check('and "Setup Complete!" now carries the counts',
     strpos($wizard, 'records indexed.') !== false, true);
 check('the unconditional claim is gone',

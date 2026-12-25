@@ -1,0 +1,28 @@
+/* The two cards shown before a Queryra account is connected. */
+.queryra-ob h2 { margin: 0 0 16px; font-size: 24px; line-height: 1.3; color: #1d2327; }
+.queryra-ob-card { background: #fff; border: 1px solid #dcdcde; border-radius: 8px; padding: 16px 20px; margin: 0 0 14px; }
+.queryra-ob-card-main { border-color: #2271b1; background: #f6faff; }
+.queryra-ob-card h3 { margin: 0 0 4px; font-size: 17px; line-height: 1.4; color: #1d2327; }
+.queryra-ob-card p { margin: 0 0 10px; font-size: 14px; line-height: 1.5; color: #3c434a; }
+.queryra-ob-card p:last-child { margin-bottom: 0; }
+.queryra-ob-card .queryra-ob-small, .queryra-ob-small { font-size: 13px; color: #646970; }
+.queryra-ob-off .queryra-ob-small { margin-top: 8px; }
+.queryra-ob-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.queryra-ob-links { font-size: 13px; }
+.queryra-ob-card[data-on="0"] .queryra-ob-on, .queryra-ob-card[data-on="1"] .queryra-ob-off { display: none; }
+.queryra-ob-status .button-link { margin-left: 10px; }
+.queryra-ob-try { margin: 0 0 10px; }
+.queryra-ob-try input[type="search"] { width: 100%; max-width: 420px; min-height: 38px; font-size: 14px; }
+.queryra-ob-nobox { background: #fcf9e8; border-left: 3px solid #dba617; padding: 10px 14px; margin-top: 10px; }
+.queryra-ob-nobox ul { margin: 0; padding-left: 18px; list-style: disc; }
+.queryra-ob-nobox li { margin: 0 0 6px; }
+.queryra-ob-error { color: #b32d2e !important; margin-top: 8px !important; }
+.queryra-ob-key { display: none; border: 1px solid #dcdcde; border-radius: 8px; padding: 14px 20px; margin: 0 0 14px; }
+.queryra-ob-key.is-open, .queryra-ob-key:target { display: block; }
+.queryra-ob-key label { display: block; font-weight: 600; margin: 0 0 6px; }
+.queryra-ob-keyrow { display: flex; gap: 8px; align-items: center; }
+.queryra-ob-keyrow .queryra-input { flex: 1; margin: 0; }
+.queryra-ob-keyhint { margin: 0 0 8px; font-weight: 600; }
+.queryra-ob-later { margin: 0; text-align: right; }
+.queryra-ob-more > summary { cursor: pointer; font-size: 16px; font-weight: 600; color: #1d2327; }
+.queryra-ob-more[open] > summary { margin-bottom: 12px; }

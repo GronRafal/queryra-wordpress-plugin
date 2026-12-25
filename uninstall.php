@@ -134,6 +134,8 @@ function queryra_uninstall_cleanup() {
 
     // Named transients (including the pre-1.4 legacy key-status transient).
     $transients = array(
+        'queryra_recheck_wait',
+        'queryra_recheck_tries',
         'queryra_api_down',
         'queryra_activation_redirect',
         'queryra_wizard_opened_tracked',
@@ -154,6 +156,7 @@ function queryra_uninstall_cleanup() {
     // cleared it, so an uninstall could leave a scheduled event behind in the cron
     // option pointing at a callback that no longer exists.
     wp_clear_scheduled_hook('queryra_index_cleanup');
+    wp_clear_scheduled_hook('queryra_recheck_index');
 
     // Dynamic search-result transients (queryra_search_<md5>) — the keys are
     // not enumerable, so clear the rows directly. Covers sites without an

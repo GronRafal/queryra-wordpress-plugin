@@ -435,4 +435,57 @@ check('available() is what the plugin gates construction on, and it says no',
     Queryra_UCP::available(), false);
 check('so no hook of ours exists on that store', $GLOBALS['q_hooks'], array());
 
+// --- The box on WooCommerce's own screen: which of the four things it says ---
+//
+// box_state() is pure, so the order of precedence is held still here rather
+// than being re-derived from whatever the admin happens to render.
+
+check('no key: that comes first, even with everything else off',
+    Queryra_UCP::box_state(false, false, false), 'connect');
+check('no key, and AI shopping already on: still the key first',
+    Queryra_UCP::box_state(true, false, false), 'connect');
+check('no key, and our switch already on: still the key first',
+    Queryra_UCP::box_state(true, false, true), 'connect');
+
+check('connected, AI shopping off: tell them where WooCommerce switch is',
+    Queryra_UCP::box_state(false, true, false), 'wc_off');
+check('connected, AI shopping off, ours already on: the WooCommerce switch is still what is missing',
+    Queryra_UCP::box_state(false, true, true), 'wc_off');
+
+check('both sides ready, ours off: ask for ours',
+    Queryra_UCP::box_state(true, true, false), 'queryra_off');
+check('everything on: say so',
+    Queryra_UCP::box_state(true, true, true), 'on');
+
+// Four states, and every combination lands in one of them.
+$seen = array();
+foreach (array(false, true) as $wc) {
+    foreach (array(false, true) as $live) {
+        foreach (array(false, true) as $on) {
+            $seen[Queryra_UCP::box_state($wc, $live, $on)] = true;
+        }
+    }
+}
+ksort($seen);
+check('all eight combinations land in the four documented states',
+    array_keys($seen), array('connect', 'on', 'queryra_off', 'wc_off'));
+
+// The box renders where WooCommerce leaves room, on the two screens asked for,
+// and the hook does not depend on AI shopping being on.
+queryra_reset(array('woocommerce_feature_ucp_enabled' => 'no'));
+check('available() says no on a store that has not switched AI shopping on',
+    Queryra_UCP::available(), false);
+check('and the box still has something to say there',
+    Queryra_UCP::box_state(false, true, false), 'wc_off');
+
+// The list under Queryra -> WooCommerce: an optional step never holds it back.
+require_once __DIR__ . '/../includes/class-queryra-ucp-checklist.php';
+$need = array('id' => 'a', 'done' => true);
+$opt  = array('id' => 'b', 'done' => false, 'optional' => true);
+check('ready with only an optional step open', Queryra_UCP_Checklist::all_done(array($need, $opt)), true);
+check('not ready with a needed step open',
+    Queryra_UCP_Checklist::all_done(array(array('id' => 'a', 'done' => false), $opt)), false);
+check('nor with one that was never asked',
+    Queryra_UCP_Checklist::all_done(array(array('id' => 'a', 'done' => null), $opt)), false);
+
 queryra_summary();

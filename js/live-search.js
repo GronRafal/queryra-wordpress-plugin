@@ -524,7 +524,9 @@
 
 			// Only when nothing matched AND the server did not say it was
 			// holding more. See the note where `truncated` is worked out.
-			if (!truncated) {
+			// And never under a row that offers AI: that search may well find
+			// something, so the message would talk the shopper out of it.
+			if (!truncated && !this.cfg.ai) {
 				var none = document.createElement('li');
 				none.className = 'queryra-ls__none';
 				none.appendChild(document.createTextNode(this.cfg.i18n.none));
@@ -653,9 +655,10 @@
 	Instance.prototype.announce = function (count, truncated) {
 		var shown = String(count);
 
-		if (!count && truncated) {
+		if (!count && (truncated || this.cfg.ai)) {
 			// Nothing to show, but the server reported more matches than it
-			// sent, so "no products matched" would be false. There is no honest
+			// sent, or the AI search in the list has not been tried yet, so
+			// "no products matched" would be false. There is no honest
 			// sentence here that is not a new string to translate, and silence
 			// is not a lie - the row that leads to the results page is still in
 			// the list and still reachable.

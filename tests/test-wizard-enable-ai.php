@@ -82,10 +82,16 @@ $box_at    = strpos($step4, 'id="queryra-enable-ai-box"');
 $search_at = strpos($step4, 'id="queryra-test-query"');
 check('the box renders before the search field', $box_at !== false && $box_at < $search_at, true);
 
-// And the note about what the test search ignores stays where it was, because it
-// is still true and still the reason the search can succeed while the shop does not.
-check('the note about WordPress settings being ignored is untouched',
-    strpos($step4, 'It ignores your WordPress AI Search settings') !== false, true);
+// And the note next to the test search stays, because the test can succeed while
+// the shop does not use AI yet.
+check('the note about the test and the switch is there, in plain words',
+    strpos($step4, 'Your visitors see AI results only when AI search is on.') !== false, true);
+check('and only while the switch is off',
+    (bool) preg_match('/if \(!\$ai_search_on\): \?>\s*<!--[^>]*-->\s*<div id="queryra-test-note"/', $step4), true);
+check('the click that turns AI search on hides it too',
+    strpos(file_get_contents(__DIR__ . '/../js/wizard.js'), "$('#queryra-test-note').hide();") !== false, true);
+check('and the raw relevance numbers are not shown',
+    strpos(file_get_contents(__DIR__ . '/../js/wizard.js'), 'item.score'), false);
 
 echo "\n--- nothing in the wizard turns it on by itself ---\n";
 

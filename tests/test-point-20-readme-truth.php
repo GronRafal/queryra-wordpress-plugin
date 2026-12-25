@@ -154,10 +154,13 @@ check('readme does not claim variation-specific SKUs are indexed',
 check('readme states a variable product is one record',
     says($claims, 'indexed as one record'), true);
 
-// 2. There is no boost UI. The only boost is margin 0.5 / 1.0 on sticky+featured.
+// 2. There is no boost UI. Sticky and featured only set margin 0.5 / 1.0, and the
+//    engine does not read that value when it orders results.
 check('code boosts only via the margin field',
     (bool) preg_match("/'margin'\s*=>/", $code), true);
 check('readme does not promise Boost Controls', says($claims, 'Boost Controls'), false);
+check('readme does not promise featured products rank higher',
+    (bool) preg_match('/rank higher|boosted automatically|boost ranking/i', $claims), false);
 check('README.md does not promise Boost Control', says($gh_claims, 'Boost Control'), false);
 
 // 3. Shop pages never reach AI search — no context detection exists.
@@ -343,14 +346,17 @@ check('the setup list names the enable step',
 
 echo "\n--- indexing is not a background job ---\n";
 
-// save_post syncs inline through a blocking request; the only scheduled event
-// in the plugin is the one-off index cleanup.
+// save_post syncs inline through a blocking request. Two scheduled events exist
+// and neither indexes anything: the one-off index cleanup, and (25 Dec 2026) one
+// statistics request asking whether an index last seen empty still is.
 check('auto-sync hangs off save_post', (bool) preg_match("/add_action\('save_post'/", $code), true);
-check('the only cron hook is the index cleanup',
+check('the only cron hook named inline is the index cleanup',
     array_values(array_unique(array_merge(array(), (function () use ($code) {
         preg_match_all("/wp_schedule(?:_single)?_event\([^,]+,\s*'([a-z_]+)'/", $code, $m);
         return $m[1];
     })()))), array('queryra_index_cleanup'));
+check('and the other one is the recheck, scheduled in one place',
+    substr_count($code, 'wp_schedule_single_event(time(), self::RECHECK_HOOK)'), 1);
 check('readme does not claim background indexing',
     says($claims, 'Indexing happens in the background'), false);
 

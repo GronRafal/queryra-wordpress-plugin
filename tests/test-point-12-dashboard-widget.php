@@ -125,8 +125,12 @@ check('the reason is written down next to it', stripos($src, 'A bare address') !
 
 echo "--- the widget stays away when it has nothing to say ---\n";
 
-check('registration is gated on a key',
-    strpos($src, "if (!get_option('queryra_api_key'))") !== false, true);
+// Changed on 25 Dec 2026: an owner who closed the wizard had no way back, so
+// without a key the widget now says one sentence, until it is dismissed.
+check('without a key it is the no-account card, not the figures',
+    strpos($src, "\$connected ? 'render' : 'render_no_account'") !== false, true);
+check('and dismissing that card is final',
+    strpos($src, 'if (!$connected && !empty(self::dismissals()[self::NO_ACCOUNT_BOX]))') !== false, true);
 check('and on the capability',
     strpos($src, "current_user_can('manage_options')") !== false, true);
 check('a trend against zero is not shown',

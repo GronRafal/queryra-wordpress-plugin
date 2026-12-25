@@ -607,20 +607,21 @@ class Queryra_Sync {
                 }
             }
         }
-        // Plugin Check flags post__not_in and tax_query below as slow queries
-        // (WordPress.DB.SlowDBQuery, a VIP guideline). Both warnings stay, on
-        // purpose. This query runs on an admin-initiated import, never on a
-        // visitor request, and the exclusion list is the shop's own WooCommerce
-        // utility pages — a handful of ids. Rewriting it the VIP way means
-        // fetching everything and filtering in PHP, which on a large catalogue
-        // is slower and uses more memory than letting MySQL do it. The
+        // post__not_in and tax_query are both on the VIP list of slow queries, and
+        // both are used here on purpose. This query runs on an admin-initiated
+        // import, never on a visitor request, and the exclusion list is the shop's
+        // own WooCommerce utility pages — a handful of ids. Rewriting it the VIP
+        // way means fetching everything and filtering in PHP, which on a large
+        // catalogue is slower and uses more memory than letting MySQL do it. The
         // alternative that actually matters — not excluding hidden products at
         // all — is the bug this clause exists to prevent.
         if (!empty($utility_ids)) {
+            // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_post__not_in -- a handful of ids, admin import only; see above.
             $args['post__not_in'] = $utility_ids;
         }
 
         if (taxonomy_exists('product_visibility')) {
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- admin import only; leaves out the products the shop hides from search.
             $args['tax_query'] = array(
                 array(
                     'taxonomy' => 'product_visibility',
@@ -785,11 +786,12 @@ class Queryra_Sync {
 
         $ids = get_posts(array_merge($common, array('has_password' => true)));
 
-        // The same deliberate tax_query warning as above: this runs during
+        // The same deliberate tax_query as above: this runs during
         // cleanup after an import, and the whole point is to find the products
         // the shop hides from search so they can be removed from the index.
         if (taxonomy_exists('product_visibility')) {
             $hidden = get_posts(array_merge($common, array(
+                // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- background cleanup only; finds the products the shop hides from search.
                 'tax_query' => array(
                     array(
                         'taxonomy' => 'product_visibility',

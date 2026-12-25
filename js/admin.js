@@ -212,7 +212,7 @@ jQuery(document).ready(function($) {
         var $button = $(this);
         var $status = $('#queryra-cache-status');
 
-        if (!confirm('Clear all cached search results? Next searches will fetch fresh data from Queryra API.')) {
+        if (!confirm(queryraData.confirmClear)) {
             return;
         }
 

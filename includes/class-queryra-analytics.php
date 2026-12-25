@@ -135,7 +135,7 @@ class Queryra_Analytics {
         }
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only header; the activation request itself is nonce-verified by core.
-        $referer = isset($_SERVER['HTTP_REFERER']) ? wp_unslash($_SERVER['HTTP_REFERER']) : '';
+        $referer = isset($_SERVER['HTTP_REFERER']) ? esc_url_raw(wp_unslash($_SERVER['HTTP_REFERER'])) : '';
 
         // No autoload: this is read twice in the life of an install (the
         // activation report and the survey answer), so it has no business on

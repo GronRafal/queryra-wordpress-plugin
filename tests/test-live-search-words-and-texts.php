@@ -150,10 +150,10 @@ check('a missing or unparsable header is treated as nothing known',
     strpos($code, 'isNaN(total) ? 0 : total') !== false, true);
 check('nothing shown plus more held back means truncated',
     strpos($code, 'var truncated = !ranked.length && answer.total > 0;') !== false, true);
-check('and then the "no products" line is not printed',
-    strpos($code, 'if (!truncated) {') !== false, true);
+check('and then the "no products" line is not printed, nor under a row that offers AI',
+    strpos($code, 'if (!truncated && !this.cfg.ai) {') !== false, true);
 check('nor announced to a screen reader',
-    strpos($code, 'if (!count && truncated) {') !== false, true);
+    strpos($code, 'if (!count && (truncated || this.cfg.ai)) {') !== false, true);
 check('the row to the results page stays either way',
     substr_count($code, 'list.appendChild(aiRow);') >= 2, true);
 

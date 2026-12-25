@@ -40,7 +40,7 @@ Generic AI plugins use the same model for everyone. Queryra indexes YOUR product
 Other plugins require you to create an OpenAI account and manage API keys. Queryra includes everything – one API key, no extra accounts.
 
 **WordPress-Native**
-Built specifically for WordPress and WooCommerce. Auto-syncs on publish, supports product variations, works with any theme. [WordPress Product Search Setup Guide →](https://queryra.com/docs/wordpress-integration)
+Built specifically for WordPress and WooCommerce. Imports new content on publish, supports product variations, works with any theme. [WordPress Product Search Setup Guide →](https://queryra.com/docs/wordpress-integration)
 
 **Intent-Aware Search**
 Most AI plugins only match meaning. Queryra adds a second layer: a query like "wireless headphones under $80, not Beats" applies the price filter AND excludes the brand. Vector-only plugins ignore both constraints. [Why vector search alone isn't enough for WooCommerce product search →](https://queryra.com/blog/beyond-vector-search-woocommerce)
@@ -56,9 +56,8 @@ Keyword search matches strings, not meaning — that is a limitation of the meth
 
 * **Product Search** – Search by title, description, SKU, categories, tags, and attributes
 * **Smart Product Ranking** – AI understands which products best match the query
-* **Featured Products Rank Higher** – Products you mark as Featured in WooCommerce, and sticky posts, rank higher automatically. There is no per-product or per-category boost setting beyond that
 * **Live Search Results** – Instant AJAX-powered search suggestions
-* **Auto-Sync** – New products indexed automatically when published
+* **Automatic Import** – New products are sent to Queryra when you publish them. Shoppers can find them after the next sync
 * **Search Analytics** – See what customers search for, including zero-result queries. Find gaps in your inventory before customers leave
 
 ## Well-Suited for Any WooCommerce Store
@@ -82,9 +81,8 @@ Queryra also works with regular WordPress content — posts, pages, and custom p
 - 🤖 **Semantic AI Search** - Understands meaning, not just keywords
 - 🎯 **Intent-Aware Search** - Understands price filters ("under $50"), brand exclusions ("not Beats"), and sorting ("best rated") in natural language
 - 🛒 **WooCommerce Integration** - Indexes products with prices, stock, and featured status
-- 🔄 **Auto-Sync** - Posts sync automatically when published or updated
+- 🔄 **Automatic Import** - New and updated posts are sent to Queryra, searchable after the next sync
 - 📝 **Custom Post Types** - Works with posts, pages, and any custom type
-- ⭐ **Sticky Post Priority** - Important posts and featured products rank higher
 - 🎨 **Theme Compatible** - Works with any WordPress theme
 - 📦 **Bulk Operations** - Send all existing posts with one click
 - 📊 **Search Analytics** - See top searches and zero-result queries (find inventory gaps)
@@ -108,7 +106,7 @@ graph LR
 
 1. **Install** - Add plugin to WordPress
 2. **Connect** - Paste API key from [Queryra](https://queryra.com/signup)
-3. **Sync** - Auto-sync posts or bulk send existing content
+3. **Import, then Sync** - New content is imported automatically, sync makes it searchable
 4. **Search** - AI-powered results appear instantly
 
 [How to Install AI Search on WooCommerce →](https://queryra.com/docs/wordpress-integration)
@@ -147,7 +145,7 @@ cd /wp-content/plugins/
 - Click **"Send All Posts to Queryra"** to sync existing content
 
 **Option B: Automatic**
-- New posts sync automatically when published
+- New posts are imported when published, searchable after the next sync
 
 ### 5. Done!
 

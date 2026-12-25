@@ -196,8 +196,13 @@ class Queryra_Setup_Wizard {
     private function render_step_connect() {
         $current_api_key = get_option('queryra_api_key', '');
         $has_key = !empty($current_api_key);
-        $admin_email = get_option('admin_email');
-        $site_url = get_site_url();
+
+        // Without a key the first screen is what works today and what an
+        // account adds. The screen below stays for owners who have a key.
+        if (Queryra_Onboarding::needs_account()) {
+            Queryra_Onboarding::render_wizard_step();
+            return;
+        }
         ?>
 
         <div class="queryra-wizard-step">
@@ -234,7 +239,7 @@ class Queryra_Setup_Wizard {
                         <input type="radio" name="connection_mode" value="new" <?php checked(!$has_key); ?>>
                         <div class="queryra-radio-content">
                             <strong>Create New Account</strong>
-                            <span>Quick setup with automatic registration</span>
+                            <span><?php esc_html_e('Opens queryra.com in a new tab', 'queryra-ai-search'); ?></span>
                         </div>
                     </label>
 
@@ -378,7 +383,7 @@ class Queryra_Setup_Wizard {
                 <div style="background: #fef2f2; border-left: 4px solid #dc3232; padding: 20px; border-radius: 4px; margin: 25px 0;">
                     <p style="margin: 0; color: #dc3232;">
                         <span class="dashicons dashicons-warning" style="font-size: 20px; width: 20px; height: 20px;"></span>
-                        <strong>Unable to connect to Queryra API</strong>
+                        <strong><?php esc_html_e('We couldn\'t connect to Queryra. Check your API key and try again.', 'queryra-ai-search'); ?></strong>
                     </p>
                     <p style="margin: 10px 0 0 0; font-size: 14px; color: #646970;">
                         <?php echo esc_html($stats_response->get_error_message()); ?>
@@ -585,7 +590,6 @@ class Queryra_Setup_Wizard {
                 <ul style="margin: 0 0 0 20px; padding: 0; font-size: 13px; color: #646970;">
                     <li>Delete unwanted records from <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/records')); ?>" target="_blank">Queryra Dashboard</a></li>
                     <li>Import new content from <strong>Settings → Records</strong></li>
-                    <li>Auto-sync keeps everything up to date</li>
                 </ul>
             </div>
 
@@ -655,7 +659,7 @@ class Queryra_Setup_Wizard {
                 <div style="background: #fef2f2; border-left: 4px solid #dc3232; padding: 20px; border-radius: 4px; margin: 25px 0;">
                     <p style="margin: 0; color: #dc3232;">
                         <span class="dashicons dashicons-warning" style="font-size: 20px; width: 20px; height: 20px;"></span>
-                        <strong>Unable to connect to Queryra API</strong>
+                        <strong><?php esc_html_e('We couldn\'t connect to Queryra. Check your API key and try again.', 'queryra-ai-search'); ?></strong>
                     </p>
                     <p style="margin: 10px 0 0 0;"><?php echo esc_html($stats_response->get_error_message()); ?></p>
                 </div>
@@ -714,7 +718,13 @@ class Queryra_Setup_Wizard {
                 <ol style="margin: 0; padding-left: 20px; line-height: 1.8;">
                     <li>Open your <strong>Queryra Dashboard</strong></li>
                     <li>Go to the <strong>Sync</strong> page</li>
-                    <li>Click <strong>"Sync Now"</strong> to process your <?php echo number_format($records_in_db); ?> records with AI</li>
+                    <li><?php
+                        echo esc_html(sprintf(
+                            /* translators: %s: number of imported products, posts and pages. */
+                            _n('Click “Start Sync”. AI reads the %s item you imported.', 'Click “Start Sync”. AI reads the %s items you imported.', (int) $records_in_db, 'queryra-ai-search'),
+                            number_format($records_in_db)
+                        ));
+                    ?></li>
                     <li>Come back here and click <strong>"Check Status"</strong> to verify</li>
                 </ol>
 
@@ -722,7 +732,7 @@ class Queryra_Setup_Wizard {
                    target="_blank"
                    class="queryra-button queryra-button-primary"
                    style="margin-top: 20px;">
-                    Open Dashboard → Sync
+                    <?php esc_html_e('Open Queryra dashboard', 'queryra-ai-search'); ?> → Sync
                     <span class="dashicons dashicons-external" style="font-size: 16px; width: 16px; height: 16px;"></span>
                 </a>
             </div>
@@ -785,7 +795,7 @@ class Queryra_Setup_Wizard {
         <div class="queryra-wizard-step">
             <h2>Test Your AI Search</h2>
             <p class="queryra-step-subtitle">
-                Direct API test - searches through Queryra without WordPress settings
+                <?php esc_html_e('Type what a shopper would say, for example “gift for mom”.', 'queryra-ai-search'); ?>
             </p>
 
             <?php if ($total_records === 0): ?>
@@ -805,11 +815,10 @@ class Queryra_Setup_Wizard {
                 <div style="background: #fcf9e8; border-left: 4px solid #dba617; padding: 20px; border-radius: 4px; margin: 25px 0;">
                     <h4 style="margin: 0 0 10px 0; font-size: 15px; color: #996800;">
                         <span class="dashicons dashicons-info" style="font-size: 20px; width: 20px; height: 20px;"></span>
-                        Your content arrived, but is not indexed yet
+                        <?php esc_html_e('Your content arrived, but AI has not read it yet', 'queryra-ai-search'); ?>
                     </h4>
                     <p style="margin: 0; color: #1d2327;">
-                        <?php echo esc_html(sprintf('%s records received, none indexed so far.', number_format($total_records))); ?>
-                        Indexing runs on Queryra's side and takes a short while — the search below will stay empty until it finishes.
+                        <?php esc_html_e('If you have not clicked “Start Sync” in your Queryra account, do it now. It takes a short while, then the search below will work.', 'queryra-ai-search'); ?>
                     </p>
                 </div>
             <?php elseif ($ai_search_on): ?>
@@ -845,13 +854,14 @@ class Queryra_Setup_Wizard {
                 </div>
             <?php endif; ?>
 
-            <!-- Info Box -->
-            <div style="background: #e7f3ff; border-left: 4px solid #2271b1; padding: 15px; margin: 25px 0;">
+            <?php if (!$ai_search_on): ?>
+            <!-- Info Box: wizard.js hides it when the button above turns AI search on. -->
+            <div id="queryra-test-note" style="background: #e7f3ff; border-left: 4px solid #2271b1; padding: 15px; margin: 25px 0;">
                 <p style="margin: 0; font-size: 13px; color: #646970;">
-                    💡 <strong>Note:</strong> This test queries the Queryra API directly. It ignores your WordPress AI Search settings (enabled/disabled).
-                    To test with WordPress settings, use the regular search on your site.
+                    <?php esc_html_e('This is a test. Your visitors see AI results only when AI search is on.', 'queryra-ai-search'); ?>
                 </p>
             </div>
+            <?php endif; ?>
 
             <!-- Search Test -->
             <div style="background: white; border: 1px solid #dcdcde; border-radius: 4px; padding: 25px; margin: 25px 0;">
@@ -886,19 +896,11 @@ class Queryra_Setup_Wizard {
                 <div id="queryra-search-error" style="display: none; margin-top: 20px;"></div>
             </div>
 
-            <?php
-            // "Tell your visitors about AI search" tip — same component as Settings tab,
-            // shared dismiss state so users don't see it twice after acknowledging.
-            if (class_exists('Queryra_Admin')) {
-                Queryra_Admin::render_ux_tip();
-            }
-            ?>
-
             <!-- Finish Button -->
             <div style="display: flex; gap: 15px; margin-top: 30px;">
                 <a href="?page=queryra-search" class="queryra-button queryra-button-primary queryra-button-large" style="flex: 1; justify-content: center; text-decoration: none;">
                     <span class="dashicons dashicons-yes"></span>
-                    Finish & Go to Dashboard
+                    <?php esc_html_e('Finish', 'queryra-ai-search'); ?>
                 </a>
             </div>
         </div>

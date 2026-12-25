@@ -70,6 +70,12 @@ class Queryra_Dashboard_Widget {
     const BOXES = array('import', 'sync_waiting', 'sync_partial', 'quiet');
 
     /**
+     * The one thing the widget says before an account is connected. Kept apart
+     * from BOXES because putting it away is for good, not for thirty days.
+     */
+    const NO_ACCOUNT_BOX = 'no_account';
+
+    /**
      * Days after the key first connected before silence is worth mentioning.
      *
      * Seven rather than three because the figure it reads is a 30-day window: a shop
@@ -97,10 +103,12 @@ class Queryra_Dashboard_Widget {
             return;
         }
 
-        // Before a key is entered there is no account to report on, and a widget
-        // whose whole body is "set this up first" is just another thing to
-        // dismiss — the plugin's own screens already ask.
-        if (!get_option('queryra_api_key')) {
+        // Before a key is entered there is no account to report on. This used to
+        // stay silent because the plugin's own screens already ask, but an owner
+        // who closed the wizard never sees those screens again. One sentence,
+        // only here, and dismissing it once is final.
+        $connected = (bool) get_option('queryra_api_key');
+        if (!$connected && !empty(self::dismissals()[self::NO_ACCOUNT_BOX])) {
             return;
         }
 
@@ -110,12 +118,34 @@ class Queryra_Dashboard_Widget {
         wp_add_dashboard_widget(
             self::WIDGET_ID,
             __('Queryra AI Search', 'queryra-ai-search'),
-            array($this, 'render'),
+            array($this, $connected ? 'render' : 'render_no_account'),
             null,
             null,
             'normal',
             'high'
         );
+    }
+
+    /**
+     * The widget before an account is connected. No request of any kind.
+     */
+    public function render_no_account() {
+        $live = class_exists('Queryra_Live_Search') && Queryra_Live_Search::is_enabled();
+        ?>
+        <p style="margin-top: 0;">
+            <?php echo $live
+                ? esc_html__('Suggestions are on. Add AI search with a free account.', 'queryra-ai-search')
+                : esc_html__('Queryra is installed but not working yet.', 'queryra-ai-search'); ?>
+        </p>
+        <p style="margin-bottom: 0;">
+            <?php if (!$live): ?>
+                <a class="button button-primary" href="<?php echo esc_url(admin_url('admin.php?page=queryra-setup-wizard')); ?>"><?php esc_html_e('Finish setup', 'queryra-ai-search'); ?></a>
+            <?php endif; ?>
+            <?php // A bare address, not tracked_url(): see the note on guideline 11 in state_box_content(). ?>
+            <a class="button <?php echo $live ? 'button-primary' : 'button-secondary'; ?>" href="https://queryra.com/signup" target="_blank" rel="noopener"><?php esc_html_e('Create free account', 'queryra-ai-search'); ?></a>
+            <a href="<?php echo esc_url(self::dismiss_url(self::NO_ACCOUNT_BOX)); ?>" style="margin-left: 8px; color: #646970;"><?php esc_html_e('Dismiss', 'queryra-ai-search'); ?></a>
+        </p>
+        <?php
     }
 
     /**
@@ -679,7 +709,8 @@ class Queryra_Dashboard_Widget {
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified by check_admin_referer() on the next statement, which needs this value to build the action.
         $box = sanitize_key(wp_unslash($_GET['queryra_widget_dismiss']));
-        if (!in_array($box, self::BOXES, true)) {
+        $known = array_merge(self::BOXES, array(self::NO_ACCOUNT_BOX));
+        if (!in_array($box, $known, true)) {
             return;
         }
 
@@ -690,7 +721,7 @@ class Queryra_Dashboard_Widget {
 
         // Whitelist on the way out as well as on the way in: a row that can only
         // ever hold the ids in BOXES cannot be grown by anything.
-        $dismissed = array_intersect_key($dismissed, array_flip(self::BOXES));
+        $dismissed = array_intersect_key($dismissed, array_flip($known));
 
         update_option(self::DISMISSED_OPTION, $dismissed, false);
 

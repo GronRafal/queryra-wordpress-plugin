@@ -921,14 +921,9 @@ class Queryra_Notices {
      */
     private static function dismiss_url(array $item) {
         $id   = isset($item['id']) ? $item['id'] : '';
-        // Plugin Check warns three times on the next line with
-        // WordPress.Security.NonceVerification.Recommended, and those warnings
-        // stay. This is not form processing: it reads which tab the owner is
-        // looking at, while RENDERING, to build a link back to the same tab.
-        // There is no submission to verify, and sanitize_key() already reduces
-        // the value to [a-z0-9_-] before it reaches a URL. The is_string()
-        // check is deliberate — `?tab[]=x` would hand sanitize_key() an array
-        // and raise a TypeError on PHP 8.
+        // The is_string() check is deliberate: `?tab[]=x` would hand
+        // sanitize_key() an array and raise a TypeError on PHP 8.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- not form processing: reads which tab is on screen, while rendering, to build a link back to it; reduced to [a-z0-9_-] here.
         $tab  = isset($_GET['tab']) && is_string($_GET['tab']) ? sanitize_key($_GET['tab']) : '';
         $base = 'admin.php?page=queryra-search' . ($tab !== '' ? '&tab=' . $tab : '');
 

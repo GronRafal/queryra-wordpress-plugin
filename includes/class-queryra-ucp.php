@@ -120,17 +120,31 @@ class Queryra_UCP {
     public function __construct() {
         // Before the route's own callback runs, so the query it is about to
         // build can be told which products to return and in what order. The
-        // response itself is never touched.
-        add_filter('rest_request_before_callbacks', array($this, 'maybe_rank'), 10, 3);
+        // response itself is never touched. Only where WooCommerce actually
+        // serves the route: on every other store this filter would run on
+        // every REST request to answer "not my route".
+        if (self::available()) {
+            add_filter('rest_request_before_callbacks', array($this, 'maybe_rank'), 10, 3);
+        }
 
         if (is_admin()) {
-            add_action('admin_notices', array($this, 'maybe_render_notice'));
-            add_action('admin_init', array($this, 'maybe_dismiss_notice'));
+            // The readiness list's two buttons. Registered here rather than in
+            // the admin class because admin-ajax.php is not that class's
+            // screen, and both answers are about this module.
+            Queryra_UCP_Checklist::init();
 
-            // One line on WooCommerce's own AI shopping screen, next to their
-            // switch. See render_woocommerce_line() for why it is a line and
-            // not a field.
-            add_action('woocommerce_settings_ai-tools', array($this, 'render_woocommerce_line'), 20);
+            // The box on WooCommerce's own screen attaches wherever that
+            // screen exists, AI shopping on or off: an owner setting this up
+            // for the first time is looking at it with the feature still off,
+            // and that is the moment Queryra has to be visible.
+            add_action('woocommerce_sections_ai-tools', array($this, 'render_woocommerce_box'), 20);
+
+            // The dashboard notice is the opposite case — it only makes sense
+            // once WooCommerce is actually serving assistants.
+            if (self::available()) {
+                add_action('admin_notices', array($this, 'maybe_render_notice'));
+                add_action('admin_init', array($this, 'maybe_dismiss_notice'));
+            }
         }
     }
 
@@ -265,7 +279,7 @@ class Queryra_UCP {
         // reads it for anything past page one.
         $paged = self::cursor_offset($body) > 0 ? 2 : 1;
 
-        $ids = $ranker->ranked_ids($query, array(), $paged, 'assistant', self::agent_host($request));
+        $ids = $ranker->ranked_ids(self::phrase_with_price($query, $body), array(), $paged, 'assistant', self::agent_host($request));
 
         // Null is "Queryra is not answering this one". The request runs as it
         // would without this plugin: title and SKU, which is never worse than
@@ -309,6 +323,53 @@ class Queryra_UCP {
         add_action('pre_get_posts', $swap, 5);
 
         return $response;
+    }
+
+    /**
+     * The phrase to rank, with the assistant's price limit said in words.
+     *
+     * WooCommerce applies filters.price itself, but only to the list Queryra
+     * already returned. Ranked without the limit, "gift for mom" came back as a
+     * short list of mostly dearer products and one survived. The search API
+     * reads a price out of the sentence, the way a shopper types it, so the
+     * limit goes there and the list is short of nothing.
+     *
+     * The word "price" is not decoration. "Clothes for women up to 45" reads as
+     * an age, and came back with products at 55 and 90.
+     *
+     * A variable product is indexed at its lowest price, so one that starts
+     * below a lower limit is not offered even if a dearer variation fits.
+     *
+     * @param string $query The phrase as the assistant sent it.
+     * @param mixed  $body  The decoded request body. Prices are in minor units.
+     * @return string
+     */
+    public static function phrase_with_price($query, $body) {
+        $price = (is_array($body) && isset($body['filters']['price']) && is_array($body['filters']['price']))
+            ? $body['filters']['price']
+            : array();
+
+        $unit  = 10 ** (function_exists('wc_get_price_decimals') ? (int) wc_get_price_decimals() : 2);
+        $plain = function ($bound) use ($price, $unit) {
+            if (!isset($price[$bound]) || !is_numeric($price[$bound]) || $price[$bound] <= 0) {
+                return '';
+            }
+            return rtrim(rtrim(number_format($price[$bound] / $unit, 2, '.', ''), '0'), '.');
+        };
+        $min = $plain('min');
+        $max = $plain('max');
+
+        if ($min !== '' && $max !== '') {
+            $phrase = $query . ' price between ' . $min . ' and ' . $max;
+        } elseif ($max !== '') {
+            $phrase = $query . ' price up to ' . $max;
+        } elseif ($min !== '') {
+            $phrase = $query . ' price from ' . $min;
+        } else {
+            return $query;
+        }
+
+        return strlen($phrase) > self::MAX_QUERY_BYTES ? $query : $phrase;
     }
 
     /**
@@ -657,36 +718,109 @@ class Queryra_UCP {
     }
 
     /**
-     * One line on WooCommerce → Settings → AI tools → AI shopping.
+     * Which of the four things the owner is told, on WooCommerce's own screen.
      *
-     * A line, not a field, and that is WooCommerce's decision rather than ours:
-     * that section is a React root fed one JSON blob, and
-     * AgenticCommerceSettingsPage::save_settings_for_current_section() saves
-     * only the fields it recognises as its own policy fields. A switch added to
-     * their settings array would render nowhere and save nothing, and making it
-     * work would mean reaching around their save path on a page about letting
-     * strangers shop a store. So the owner is told the state here, in one
-     * sentence, and sent to the switch.
+     * Pure, so the order of precedence is a thing a test can hold still.
+     *
+     * The order is not the order the states were written in. A store with no
+     * API key is told that first, even when AI shopping is off, because
+     * turning switches on changes nothing until Queryra can answer at all —
+     * sending that owner to flip two switches would waste their time and end
+     * in a shop that still returns WooCommerce's own matches.
+     *
+     * @param bool $wc_on         WooCommerce AI shopping is on.
+     * @param bool $queryra_live  Queryra has a key and AI search is on.
+     * @param bool $queryra_on    The owner switched our results on for assistants.
+     * @return string connect|wc_off|queryra_off|on
      */
-    public function render_woocommerce_line() {
+    public static function box_state($wc_on, $queryra_live, $queryra_on) {
+        if (!$queryra_live) {
+            return 'connect';
+        }
+        if (!$wc_on) {
+            return 'wc_off';
+        }
+
+        return $queryra_on ? 'on' : 'queryra_off';
+    }
+
+    /**
+     * A small Queryra box on WooCommerce → Settings → AI tools.
+     *
+     * On `woocommerce_sections_ai-tools`, which WooCommerce leaves empty
+     * (AgenticCommerceSettingsPage::output_sections() has no body), so the box
+     * sits under the tab bar and above the screen's own content, where it is
+     * read without scrolling. It is deliberately NOT a field and NOT an admin
+     * notice: that section is a React root fed one JSON blob, and a notice
+     * would follow the owner to screens this has nothing to do with.
+     *
+     * Overview and AI shopping only. The health screen is for a store that has
+     * all of this working already.
+     *
+     * Rendered even when WooCommerce AI shopping is off, which is the whole
+     * point: an owner who is setting this up for the first time is looking at
+     * exactly this screen, and until now Queryra was invisible here.
+     *
+     * @return void
+     */
+    public function render_woocommerce_box() {
         global $current_section;
 
-        if ('shopping' !== $current_section) {
+        $section = (string) $current_section;
+        if ('' !== $section && 'shopping' !== $section) {
             return;
         }
         if (!current_user_can('manage_options')) {
             return;
         }
 
-        $on       = self::is_enabled();
+        $live = class_exists('Queryra_Search_Integration')
+            && Queryra_Search_Integration::ai_search_is_live();
+
+        $state    = self::box_state(self::available(), $live, self::is_enabled());
         $settings = admin_url('admin.php?page=queryra-search&tab=woocommerce');
+        $queryra  = admin_url('admin.php?page=queryra-search');
+
+        switch ($state) {
+            case 'connect':
+                $text   = __('Queryra can answer AI assistants once AI search is connected and on.', 'queryra-ai-search');
+                $label  = __('Open Queryra', 'queryra-ai-search');
+                $url    = $queryra;
+                $button = false;
+                break;
+
+            case 'wc_off':
+                $text   = __('Queryra works with AI shopping. On its own, WooCommerce matches product titles and SKUs. Turn on AI shopping here, then AI shopping results in Queryra, and assistants can find products by meaning.', 'queryra-ai-search');
+                $label  = __('Open Queryra setting', 'queryra-ai-search');
+                $url    = $settings;
+                $button = true;
+                break;
+
+            case 'queryra_off':
+                $text   = __('AI shopping is on, but assistants still get matches on product titles and SKUs only. Turn on Queryra results so they can find products by meaning.', 'queryra-ai-search');
+                $label  = __('Turn on in Queryra', 'queryra-ai-search');
+                $url    = $settings;
+                $button = true;
+                break;
+
+            default:
+                $text   = __('Queryra results are on for AI assistants. These searches count toward your plan.', 'queryra-ai-search');
+                $label  = __('Settings', 'queryra-ai-search');
+                $url    = $settings;
+                $button = false;
+                break;
+        }
         ?>
-        <p style="margin-top: 16px;">
-            <strong>Queryra results:</strong>
-            <?php echo $on ? esc_html__('on', 'queryra-ai-search') : esc_html__('off', 'queryra-ai-search'); ?>
-            &mdash;
-            <a href="<?php echo esc_url($settings); ?>"><?php esc_html_e('Change', 'queryra-ai-search'); ?></a>
-        </p>
+        <?php // 632px centred is WooCommerce's own card column on this screen, measured in 11.4.1. ?>
+        <div style="background: #fff; border: 1px solid #dcdcde; border-left: 4px solid <?php echo 'on' === $state ? '#00a32a' : '#2271b1'; ?>; border-radius: 2px; padding: 12px 16px; margin: 16px auto 0; max-width: 632px; box-sizing: border-box;">
+            <p style="margin: 0 0 8px; font-size: 13px; line-height: 1.6;">
+                <?php echo esc_html($text); ?>
+            </p>
+            <p style="margin: 0;">
+                <a href="<?php echo esc_url($url); ?>"<?php echo $button ? ' class="button button-secondary"' : ''; ?>><?php echo esc_html($label); ?></a>
+            </p>
+        </div>
         <?php
     }
+
 }

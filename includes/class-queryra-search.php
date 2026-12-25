@@ -35,6 +35,11 @@ class Queryra_Search_Integration {
      */
     const SEARCH_SEEN_OPTION = 'queryra_search_seen';
 
+    /** Background recheck of an index last seen empty. See schedule_recheck(). */
+    const RECHECK_HOOK  = 'queryra_recheck_index';
+    const RECHECK_WAIT  = 'queryra_recheck_wait';
+    const RECHECK_TRIES = 'queryra_recheck_tries';
+
     /**
      * How long a failure keeps counting towards a longer retry window.
      *
@@ -150,6 +155,19 @@ class Queryra_Search_Integration {
         // matching. The 's' query var stays intact so themes can display
         // "Search results for: foo" and the search input keeps the value.
         add_filter('posts_search', array($this, 'remove_search_sql'), 10, 2);
+
+        // Two search plugins that would narrow or replace an answer Queryra has
+        // already given. Each publishes a filter for standing aside, and it is
+        // used for that one query only: a search Queryra did not answer is
+        // theirs, exactly as before. Relevanssi needs both of its filters. With
+        // the first alone it returns nothing and still blocks the query, which
+        // is an empty results page. Priority 99: after Relevanssi's own.
+        add_filter('acfbs_search_is_available', array($this, 'stand_aside'), 99, 2);
+        add_filter('relevanssi_search_ok', array($this, 'stand_aside'), 99, 2);
+        add_filter('relevanssi_prevent_default_request', array($this, 'stand_aside'), 99, 2);
+
+        // The background answer to "is the index still empty?"
+        add_action(self::RECHECK_HOOK, array($this, 'recheck_index'));
 
         // SEO/AEO: structured data on search results pages
         add_action('wp_head', array($this, 'output_search_schema'), 20);
@@ -408,14 +426,7 @@ class Queryra_Search_Integration {
         // Only the one literal value is recognised and only that value is
         // forwarded; the parameter comes from the address bar, so treating
         // it as data to pass through would be forwarding a stranger's text.
-        //
-        // Plugin Check warns twice here with
-        // WordPress.Security.NonceVerification.Recommended, and those
-        // warnings stay — same reason as the $_GET['tab'] read in
-        // Queryra_Notices. This is a visitor's own search URL, not a form
-        // submission: there is nothing to verify, a visitor cannot carry a
-        // nonce, and the value is compared against a literal rather than
-        // used.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a visitor's own search URL, not a form submission: a visitor cannot carry a nonce, and the value is only compared with a literal.
         $from_live_row = (isset($_GET['source']) && $_GET['source'] === 'live') ? 'live' : '';
 
         // Which page of this search is being asked for. Page one is a new
@@ -531,7 +542,11 @@ class Queryra_Search_Integration {
 
         // Pre-flight check: No synced records?
         if ($stats && isset($stats['synced_records']) && $stats['synced_records'] == 0) {
-            return null; // No records in Queryra at all
+            // As far as this site knows. A sync run from queryra.com fills the
+            // index without the site hearing about it, so ask, in the
+            // background: this visitor gets WordPress search either way.
+            self::schedule_recheck();
+            return null;
         }
 
         // Cache key (unique per search term + scope filters). Salted with a
@@ -968,6 +983,67 @@ class Queryra_Search_Integration {
         // post__in means "no restriction" to WP_Query, which would show the
         // whole site to someone who asked for less.
         $query->set('post__in', empty($kept) ? array(0) : $kept);
+    }
+
+    /**
+     * Ask the API, soon and in the background, whether the index is still empty.
+     *
+     * Only ever reached by a search on a connected site whose last known count
+     * is zero. The wait doubles from five minutes to thirty, so a shop that
+     * never syncs costs a request every half hour at most, and only while
+     * people are searching it.
+     */
+    private static function schedule_recheck() {
+        if (get_transient(self::RECHECK_WAIT) || wp_next_scheduled(self::RECHECK_HOOK)) {
+            return;
+        }
+
+        $tries = (int) get_transient(self::RECHECK_TRIES);
+        set_transient(self::RECHECK_TRIES, $tries + 1, DAY_IN_SECONDS);
+        set_transient(self::RECHECK_WAIT, 1, min(1800, 300 * (2 ** min($tries, 3))));
+
+        wp_schedule_single_event(time(), self::RECHECK_HOOK);
+    }
+
+    /**
+     * WP-Cron: refresh the record counts the front end decides by.
+     *
+     * The same statistics request the Queryra screen makes, and the same rule
+     * about its answer: anything that is not a real payload leaves the last
+     * known counts alone.
+     */
+    public function recheck_index() {
+        if (!self::ai_search_is_live()) {
+            return;
+        }
+
+        $stats = $this->api->get_stats(10);
+
+        if (!is_array($stats) || !isset($stats['synced_records'])) {
+            return;
+        }
+
+        update_option('queryra_cached_stats', $stats, false);
+
+        if ((int) $stats['synced_records'] > 0) {
+            delete_transient(self::RECHECK_WAIT);
+            delete_transient(self::RECHECK_TRIES);
+        }
+    }
+
+    /**
+     * Another search plugin asks whether it may handle this query.
+     *
+     * @param mixed $allowed What it, or an earlier filter, decided.
+     * @param mixed $query   The query in question.
+     * @return mixed False where Queryra answered, otherwise unchanged.
+     */
+    public function stand_aside($allowed, $query = null) {
+        if ($query instanceof WP_Query && $query->get('queryra_ai_used')) {
+            return false;
+        }
+
+        return $allowed;
     }
 
     /**

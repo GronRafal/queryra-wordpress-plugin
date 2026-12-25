@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Queryra AI Search for WooCommerce – Semantic Search
  * Plugin URI: https://queryra.com
- * Description: AI-powered semantic search for your WordPress content. Automatically sends posts, pages, and custom post types to Queryra.
- * Version: 1.5.8
+ * Description: Shoppers find products by describing what they need. Live suggestions plus AI search. Free to start.
+ * Version: 1.5.9
  * Author: Queryra
  * Author URI: https://queryra.com
  * License: GPL v2 or later
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Plugin constants
-define('QUERYRA_VERSION', '1.5.8');
+define('QUERYRA_VERSION', '1.5.9');
 define('QUERYRA_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('QUERYRA_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('QUERYRA_PLUGIN_FILE', __FILE__);
@@ -27,6 +27,8 @@ define('QUERYRA_PLUGIN_BASENAME', plugin_basename(__FILE__));
 
 // Include required files
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-api.php';
+require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-ucp-checklist.php';
+require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-onboarding.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-sync.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-admin.php';
 require_once QUERYRA_PLUGIN_DIR . 'includes/class-queryra-search.php';
@@ -658,6 +660,7 @@ class Queryra_Search {
         if (is_admin()) {
             new Queryra_Admin();
             new Queryra_Setup_Wizard();
+            Queryra_Onboarding::init();
             new Queryra_Deactivation_Survey();
 
             // What visitors searched for, on the screen an owner actually opens.
@@ -700,19 +703,27 @@ class Queryra_Search {
         // data (see Queryra_Live_Search for why only the AI row needs one).
         if (Queryra_Live_Search::is_enabled()) {
             new Queryra_Live_Search();
+        } else {
+            // The shortcode outlives the switch. An owner who placed
+            // [queryra_search] and later turned suggestions off was left with
+            // those words printed on the page; now it stays a plain search box.
+            // Still nothing on any page that does not carry the shortcode.
+            add_shortcode('queryra_search', array('Queryra_Live_Search', 'shortcode'));
         }
 
-        // Queryra results for WooCommerce AI shopping (UCP).
+        // Queryra results for WooCommerce AI shopping (UCP), attached on
+        // `init` rather than here.
         //
-        // Constructed only where WooCommerce actually serves those routes, so a
-        // blog, a store on WooCommerce below 11.3, and a store with AI shopping
-        // switched off all parse this file and attach nothing. The owner's own
-        // switch is checked inside, not here: the class counts how many AI
-        // shopping searches arrive even while it is off, which is the only way
-        // an owner can find out that anything is asking.
-        if (Queryra_UCP::available()) {
-            new Queryra_UCP();
-        }
+        // Asking whether the feature is on goes through WooCommerce's
+        // FeaturesUtil, and WooCommerce builds its feature list with
+        // translated names. Asking during `plugins_loaded` therefore loads the
+        // `woocommerce` text domain before `init`, which WordPress 6.7 reports
+        // as a mistake — and on a site that displays notices that output
+        // arrives before `wp_redirect()`, so saving a settings page looks like
+        // it did nothing at all. Nothing is lost by waiting: every hook the
+        // class attaches (the REST callback, `admin_init`, the notices, the
+        // line on WooCommerce's own screen) fires after `init`.
+        add_action('init', array($this, 'init_ucp'));
 
         // Third-party plugin integrations (B2BKing, etc.). The loader only
         // pulls in an integration when its target plugin is active, so sites
@@ -724,6 +735,24 @@ class Queryra_Search {
         // Frontend fingerprint: enqueue stylesheet + generator meta tag
         add_action('wp_enqueue_scripts', array($this, 'enqueue_frontend_assets'));
         add_action('wp_head', array($this, 'output_generator_meta'), 1);
+    }
+
+    /**
+     * Attach the WooCommerce AI shopping module, on `init`.
+     *
+     * Every store that has WooCommerce, not only those already serving the
+     * routes: the setup steps have to be reachable before AI shopping is on,
+     * and the class decides per hook what a store can use. A blog parses the
+     * file and attaches nothing. The owner's own switch is checked inside, not
+     * here: the class counts AI shopping searches even while it is off, which
+     * is the only way an owner can find out that anything is asking.
+     *
+     * @return void
+     */
+    public function init_ucp() {
+        if (class_exists('WooCommerce')) {
+            new Queryra_UCP();
+        }
     }
 
     /**
@@ -1401,6 +1430,8 @@ class Queryra_Search {
         // stored on the site — only this flag — and dropping it here means a
         // deactivate/activate cycle asks the question again.
         delete_option('queryra_site_profile_done');
+
+        wp_clear_scheduled_hook(Queryra_Search_Integration::RECHECK_HOOK);
 
         // Flush rewrite rules
         flush_rewrite_rules();

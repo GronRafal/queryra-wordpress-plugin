@@ -46,9 +46,6 @@ class Queryra_Admin {
         // AJAX handler for clearing cache
         add_action('wp_ajax_queryra_clear_cache', array($this, 'ajax_clear_cache'));
 
-        // AJAX handler for dismissing the UX tip (shared between Settings tab and wizard)
-        add_action('wp_ajax_queryra_dismiss_ux_tip', array($this, 'ajax_dismiss_ux_tip'));
-
         // Plugins page row links
         add_filter('plugin_action_links_' . QUERYRA_PLUGIN_BASENAME, array($this, 'add_action_links'));
         add_filter('plugin_row_meta', array($this, 'add_row_meta'), 10, 2);
@@ -61,9 +58,9 @@ class Queryra_Admin {
         $settings_link = '<a href="' . esc_url(admin_url('admin.php?page=queryra-search&tab=settings')) . '">' . esc_html__('Settings', 'queryra-ai-search') . '</a>';
         array_unshift($links, $settings_link);
 
-        // Show "Get API Key" only if no key configured yet.
+        // Offer the free account only while no key is configured.
         if (!get_option('queryra_api_key')) {
-            $get_key_link = '<a href="' . esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard')) . '" target="_blank" rel="noopener" style="font-weight:600;color:#2271b1;">' . esc_html__('Get API Key', 'queryra-ai-search') . '</a>';
+            $get_key_link = '<a href="' . esc_url(Queryra_Search::tracked_url(Queryra_Onboarding::SIGNUP_URL)) . '" target="_blank" rel="noopener" style="font-weight:600;color:#2271b1;">' . esc_html__('Create free account', 'queryra-ai-search') . '</a>';
             array_unshift($links, $get_key_link);
         }
 
@@ -527,74 +524,6 @@ class Queryra_Admin {
     }
 
     /**
-     * Render the "tell your visitors about AI search" tip card.
-     * Shared between Settings tab and the setup wizard so both surfaces
-     * carry the same message and dismiss state.
-     *
-     * Returns nothing if the user already dismissed the tip.
-     */
-    public static function render_ux_tip() {
-        if (get_option('queryra_ux_tip_dismissed') === '1') {
-            return;
-        }
-        $nonce = wp_create_nonce('queryra_dismiss_ux_tip');
-        ?>
-        <div class="queryra-ux-tip" style="background: #fffaf0; border: 1px solid #ccd0d4; border-left: 4px solid #f0b849; box-shadow: 0 1px 1px rgba(0,0,0,.04); padding: 20px; margin: 20px 0;">
-            <h2 style="margin: 0 0 10px 0; padding-bottom: 10px; border-bottom: 1px solid #eee; font-size: 20px;">
-                <span class="dashicons dashicons-lightbulb" style="font-size: 24px; width: 24px; height: 24px; margin-right: 8px; color: #f0b849;"></span>
-                Tip: tell your visitors you have AI search
-            </h2>
-            <p style="margin: 0 0 12px 0;">
-                Most visitors search like on Google — one or two keywords. They won't unlock AI semantic search unless they know it's there. A few tiny tweaks change everything:
-            </p>
-
-            <div style="display: grid; grid-template-columns: 28px 1fr; gap: 8px 12px; margin: 12px 0; align-items: start;">
-                <div style="font-size: 18px;">🏷️</div>
-                <div>
-                    <strong>Relabel the search field</strong><br>
-                    <code>Search</code> → <code>AI Search</code> or <code>Smart Search</code>
-                </div>
-
-                <div style="font-size: 18px;">✏️</div>
-                <div>
-                    <strong>Update the placeholder text</strong><br>
-                    <code>Search products...</code> → <code>Describe what you need...</code> or <code>Ask in your own words...</code>
-                </div>
-
-                <div style="font-size: 18px;">💬</div>
-                <div>
-                    <strong>Add a hint below the search bar</strong><br>
-                    e.g. <em>"Try a full sentence or question"</em>, <em>"Powered by AI — search naturally"</em>
-                </div>
-            </div>
-
-            <p style="margin: 12px 0 0 0; font-size: 13px; color: #646970;">
-                Where to change this depends on your theme: block themes use the Site Editor, page builders (Elementor, Divi) have a search widget, classic themes use <code>searchform.php</code>.
-            </p>
-
-            <p style="margin-top: 16px;">
-                <button type="button" class="button button-primary queryra-ux-tip-dismiss" data-nonce="<?php echo esc_attr($nonce); ?>">
-                    Got it
-                </button>
-            </p>
-        </div>
-        <script>
-        (function($) {
-            $(document).on('click', '.queryra-ux-tip-dismiss', function() {
-                var $btn = $(this);
-                var $card = $btn.closest('.queryra-ux-tip');
-                $.post(ajaxurl, {
-                    action: 'queryra_dismiss_ux_tip',
-                    _ajax_nonce: $btn.data('nonce')
-                });
-                $card.slideUp(300, function() { $card.remove(); });
-            });
-        })(jQuery);
-        </script>
-        <?php
-    }
-
-    /**
      * Enqueue admin scripts
      */
     public function enqueue_scripts($hook) {
@@ -609,6 +538,7 @@ class Queryra_Admin {
             'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce' => wp_create_nonce('queryra_sync'),
             'cacheNonce' => wp_create_nonce('queryra_cache'),
+            'confirmClear' => __('Clear the saved answers? The next searches will ask Queryra again.', 'queryra-ai-search'),
             'hasApiKey' => !empty(get_option('queryra_api_key'))
         ));
     }
@@ -932,111 +862,139 @@ class Queryra_Admin {
         return true;
     }
 
+    /** How long an issue stays on the Settings tab. Older ones: Support tab. */
+    const ISSUE_FRESH_SECONDS = 604800; // 7 days
+
     /**
-     * Render the "Recent issues" card (Settings tab).
+     * What one logged problem meant for the shop, in one sentence.
      *
-     * Surfaces the local error log written by
-     * Queryra_Analytics::report_error() — the same problems the plugin
-     * reports to telemetry, shown to the site owner so import, search,
-     * key, and integration failures are visible without digging through
-     * debug.log. Renders nothing when the log is empty, so a healthy
-     * install never sees this card.
+     * By category, because the log holds more than searches: telling an owner
+     * that "shoppers got WordPress search" when a product failed to sync would
+     * send them looking in the wrong place.
+     *
+     * @param array $entry One entry of the local issue log.
+     * @return string
      */
-    private function render_recent_issues() {
-        $entries = get_option(Queryra_Analytics::RECENT_ERRORS_OPTION, array());
-        if (empty($entries) || !is_array($entries)) {
+    public static function issue_sentence($entry) {
+        $category = isset($entry['category']) ? (string) $entry['category'] : '';
+        $message  = isset($entry['message']) ? (string) $entry['message'] : '';
+
+        switch ($category) {
+            case 'search':
+                return preg_match('/timed? ?out|cURL error 28/i', $message)
+                    ? __('Queryra didn’t answer in time. Shoppers got standard WordPress search instead.', 'queryra-ai-search')
+                    : __('An AI search didn’t go through. Shoppers got standard WordPress search instead.', 'queryra-ai-search');
+            case 'sync':
+                return __('Some content didn’t reach Queryra, so AI search may miss it. Run the import again from the Records tab.', 'queryra-ai-search');
+            case 'key_validation':
+                return __('Your API key could not be verified. Check the key, or copy it again from your Queryra dashboard.', 'queryra-ai-search');
+            case 'integration':
+                return __('The connection with another plugin hit a problem and used its safe fallback.', 'queryra-ai-search');
+        }
+
+        return __('Something in the plugin didn’t work as expected.', 'queryra-ai-search');
+    }
+
+    /**
+     * Which logged problems belong in which place.
+     *
+     * 'top'    a key that is failing now, which the owner has to act on,
+     * 'recent' everything else from the last seven days,
+     * 'all'    the whole log, for the Support tab.
+     *
+     * @param mixed  $entries The stored log, newest first.
+     * @param string $where   One of the three above.
+     * @param bool   $key_ok  Whether the key passed its last check.
+     * @param int    $now     Unix time.
+     * @return array
+     */
+    public static function issues_for($entries, $where, $key_ok, $now) {
+        if (!is_array($entries)) {
+            return array();
+        }
+
+        return array_values(array_filter($entries, function ($entry) use ($where, $key_ok, $now) {
+            if (!is_array($entry)) {
+                return false;
+            }
+            if ($where === 'all') {
+                return true;
+            }
+            if (empty($entry['time']) || ($now - (int) $entry['time']) > self::ISSUE_FRESH_SECONDS) {
+                return false;
+            }
+
+            $is_key = isset($entry['category']) && $entry['category'] === 'key_validation';
+
+            return $where === 'top' ? ($is_key && !$key_ok) : !$is_key;
+        }));
+    }
+
+    /**
+     * Render the local issue log.
+     *
+     * The same problems Queryra_Analytics::report_error() records, one line per
+     * kind in plain words, with the raw error folded away for whoever needs it.
+     * Renders nothing when there is nothing to say.
+     *
+     * @param string $where See issues_for().
+     */
+    private function render_recent_issues($where) {
+        $validation = get_option('queryra_api_key_validation');
+        $key_ok     = is_array($validation) && isset($validation['level']) && $validation['level'] === 'success';
+        $entries    = self::issues_for(get_option(Queryra_Analytics::RECENT_ERRORS_OPTION, array()), $where, $key_ok, time());
+
+        if (empty($entries)) {
             return;
         }
 
-        // Human-friendly category labels + a suggested next step shown
-        // once per category present in the log.
-        $labels = array(
-            'sync'           => 'Content sync',
-            'search'         => 'AI search',
-            'key_validation' => 'API key',
-            'integration'    => 'Integration',
-        );
-        $hints = array(
-            'sync'           => 'Some content failed to reach the Queryra index. Retry the import from the Records tab — if it keeps failing, import posts/pages and products separately.',
-            'search'         => 'A visitor\'s search temporarily fell back to standard WordPress keyword search. If this repeats, check your API key and plan limits.',
-            'key_validation' => 'Your API key could not be verified. Check the key in Settings below, or get a new one from the Queryra dashboard.',
-            'integration'    => 'A plugin integration (e.g. B2BKing) hit a problem and used its safe fallback.',
-        );
+        $groups = array();
+        foreach ($entries as $entry) {
+            $sentence = self::issue_sentence($entry);
+            if (!isset($groups[$sentence])) {
+                $groups[$sentence] = array('count' => 0, 'last' => 0, 'raw' => array());
+            }
 
-        $categories_present = array();
+            $time = isset($entry['time']) ? (int) $entry['time'] : 0;
+            $raw  = array_filter(array(
+                isset($entry['message']) ? (string) $entry['message'] : '',
+                !empty($entry['code']) ? '(' . $entry['code'] . ')' : '',
+                !empty($entry['context']) ? str_replace('_', ' ', (string) $entry['context']) : '',
+            ));
+
+            $groups[$sentence]['count'] += isset($entry['count']) ? (int) $entry['count'] : 1;
+            $groups[$sentence]['last']   = max($groups[$sentence]['last'], $time);
+            $groups[$sentence]['raw'][]  = ($time ? wp_date('Y-m-d H:i', $time) . '  ' : '')
+                . ($raw ? implode(' ', $raw) : __('No details recorded', 'queryra-ai-search'));
+        }
         ?>
         <div class="queryra-card" style="border-left: 4px solid #f0b849;">
-            <h2 style="margin-bottom: 4px;">
-                <span class="dashicons dashicons-warning" style="font-size: 24px; width: 24px; height: 24px; margin-right: 8px; color: #f0b849;"></span>
-                Recent issues
-            </h2>
-            <p style="color: #646970; margin-top: 0;">
-                Problems the plugin ran into recently (last <?php echo esc_html(Queryra_Analytics::RECENT_ERRORS_MAX); ?> kept, stored only on your site).
-            </p>
-
-            <table class="widefat striped" style="margin: 10px 0;">
-                <thead>
-                    <tr>
-                        <th style="width: 110px;">When</th>
-                        <th style="width: 130px;">Area</th>
-                        <th>Details</th>
-                    </tr>
-                </thead>
-                <tbody>
-                <?php foreach ($entries as $entry): ?>
-                    <?php
-                    $category = isset($entry['category']) ? (string) $entry['category'] : 'general';
-                    $categories_present[$category] = true;
-
-                    $detail_parts = array();
-                    if (!empty($entry['message'])) {
-                        $detail_parts[] = $entry['message'];
-                    }
-                    if (!empty($entry['code'])) {
-                        $detail_parts[] = '(' . $entry['code'] . ')';
-                    }
-                    if (!empty($entry['context'])) {
-                        $detail_parts[] = '— ' . str_replace('_', ' ', $entry['context']);
-                    }
-                    $detail = $detail_parts ? implode(' ', $detail_parts) : 'No details recorded';
-
-                    $count = isset($entry['count']) ? (int) $entry['count'] : 1;
-                    ?>
-                    <tr>
-                        <td style="white-space: nowrap;">
-                            <?php echo !empty($entry['time']) ? esc_html(human_time_diff((int) $entry['time'], time()) . ' ago') : '—'; ?>
-                        </td>
-                        <td>
-                            <?php echo esc_html(isset($labels[$category]) ? $labels[$category] : ucfirst($category)); ?>
-                        </td>
-                        <td>
-                            <?php echo esc_html($detail); ?>
-                            <?php if ($count > 1): ?>
-                                <span style="background: #f0b849; color: #1d2327; border-radius: 10px; padding: 1px 8px; font-size: 11px; font-weight: 600; margin-left: 6px;">
-                                    &times;<?php echo esc_html($count); ?>
-                                </span>
-                            <?php endif; ?>
-                        </td>
-                    </tr>
-                <?php endforeach; ?>
-                </tbody>
-            </table>
-
-            <?php foreach (array_keys($categories_present) as $category): ?>
-                <?php if (isset($hints[$category])): ?>
-                    <p style="color: #646970; margin: 6px 0;">
-                        <span class="dashicons dashicons-info" style="font-size: 14px; width: 14px; height: 14px;"></span>
-                        <strong><?php echo esc_html($labels[$category]); ?>:</strong>
-                        <?php echo esc_html($hints[$category]); ?>
-                    </p>
-                <?php endif; ?>
+            <h3 style="margin-top: 0;"><?php esc_html_e('Recent issues', 'queryra-ai-search'); ?></h3>
+            <?php foreach ($groups as $sentence => $group): ?>
+                <p style="margin: 0 0 4px;">
+                    <?php echo esc_html($sentence); ?>
+                    <?php if ($group['last'] > 0): ?>
+                        <span style="color: #646970;">
+                            <?php
+                            echo esc_html(sprintf(
+                                /* translators: 1: how many times it happened, 2: a length of time, for example "3 hours". */
+                                _n('%1$s time, %2$s ago.', '%1$s times, last %2$s ago.', $group['count'], 'queryra-ai-search'),
+                                number_format_i18n($group['count']),
+                                human_time_diff($group['last'], time())
+                            ));
+                            ?>
+                        </span>
+                    <?php endif; ?>
+                </p>
+                <details style="margin: 0 0 12px;">
+                    <summary style="cursor: pointer; color: #2271b1;"><?php esc_html_e('Details', 'queryra-ai-search'); ?></summary>
+                    <pre style="white-space: pre-wrap; margin: 6px 0 0; padding: 8px 10px; background: #f6f7f7; font-size: 12px;"><?php echo esc_html(implode("\n", $group['raw'])); ?></pre>
+                </details>
             <?php endforeach; ?>
 
-            <form method="post" style="margin-top: 10px;">
+            <form method="post" style="margin: 0;">
                 <?php wp_nonce_field('queryra_clear_recent_errors'); ?>
-                <button type="submit" name="queryra_clear_recent_errors" value="1" class="button button-secondary">
-                    Clear list
-                </button>
+                <button type="submit" name="queryra_clear_recent_errors" value="1" class="button button-secondary"><?php esc_html_e('Clear list', 'queryra-ai-search'); ?></button>
             </form>
         </div>
         <?php
@@ -1128,6 +1086,8 @@ class Queryra_Admin {
         // Get active tab
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Nonce not needed for tab display
         $active_tab = isset($_GET['tab']) ? sanitize_text_field(wp_unslash($_GET['tab'])) : 'settings';
+        $no_account = Queryra_Onboarding::needs_account();
+        $active_tab = Queryra_Onboarding::visible_tab($active_tab);
 
         ?>
         <div class="wrap">
@@ -1152,52 +1112,37 @@ class Queryra_Admin {
             <?php settings_errors('queryra_post_types'); ?>
 
             <!-- Tab Navigation -->
+            <?php
+            $tabs = array(
+                'settings'       => array(__('Settings', 'queryra-ai-search'), 'admin-generic'),
+                'content'        => array(__('Content', 'queryra-ai-search'), 'media-document'),
+                'woocommerce'    => array('WooCommerce', 'cart'),
+                'records'        => array(__('Records', 'queryra-ai-search'), 'list-view'),
+                'sync'           => array(__('Sync', 'queryra-ai-search'), 'update'),
+                'search-history' => array(__('Search History', 'queryra-ai-search'), 'chart-line'),
+                'cache'          => array(__('Cache', 'queryra-ai-search'), 'performance'),
+                'live-search'    => array(__('Live Search', 'queryra-ai-search'), 'search'),
+                'support'        => array(__('Support', 'queryra-ai-search'), 'sos'),
+            );
+
+            // Without an account four of these have nothing to show, and live
+            // search is the one that already works, so it moves up.
+            if ($no_account) {
+                $tabs = array_diff_key($tabs, array_flip(Queryra_Onboarding::ACCOUNT_TABS));
+                $tabs = array_merge(array(
+                    'settings'    => $tabs['settings'],
+                    'live-search' => $tabs['live-search'],
+                ), $tabs);
+            }
+            ?>
             <h2 class="nav-tab-wrapper">
-                <a href="?page=queryra-search&tab=settings"
-                   class="nav-tab <?php echo $active_tab === 'settings' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-admin-generic" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Settings
+                <?php foreach ($tabs as $tab_id => $tab): ?>
+                <a href="<?php echo esc_url('?page=queryra-search&tab=' . $tab_id); ?>"
+                   class="nav-tab <?php echo $active_tab === $tab_id ? 'nav-tab-active' : ''; ?>">
+                    <span class="dashicons dashicons-<?php echo esc_attr($tab[1]); ?>" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
+                    <?php echo esc_html($tab[0]); ?>
                 </a>
-                <a href="?page=queryra-search&tab=content"
-                   class="nav-tab <?php echo $active_tab === 'content' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-media-document" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Content
-                </a>
-                <a href="?page=queryra-search&tab=woocommerce"
-                   class="nav-tab <?php echo $active_tab === 'woocommerce' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-cart" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    WooCommerce
-                </a>
-                <a href="?page=queryra-search&tab=records"
-                   class="nav-tab <?php echo $active_tab === 'records' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-list-view" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Records
-                </a>
-                <a href="?page=queryra-search&tab=sync"
-                   class="nav-tab <?php echo $active_tab === 'sync' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-update" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Sync
-                </a>
-                <a href="?page=queryra-search&tab=search-history"
-                   class="nav-tab <?php echo $active_tab === 'search-history' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-chart-line" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Search History
-                </a>
-                <a href="?page=queryra-search&tab=cache"
-                   class="nav-tab <?php echo $active_tab === 'cache' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-performance" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Cache
-                </a>
-                <a href="?page=queryra-search&tab=live-search"
-                   class="nav-tab <?php echo $active_tab === 'live-search' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-search" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Live Search
-                </a>
-                <a href="?page=queryra-search&tab=support"
-                   class="nav-tab <?php echo $active_tab === 'support' ? 'nav-tab-active' : ''; ?>">
-                    <span class="dashicons dashicons-sos" style="font-size: 16px; width: 16px; height: 16px; margin-top: 6px;"></span>
-                    Support
-                </a>
+                <?php endforeach; ?>
             </h2>
 
             <div class="queryra-container">
@@ -1207,12 +1152,23 @@ class Queryra_Admin {
                     <?php if ($active_tab === 'settings'): ?>
                     <!-- Settings Tab -->
 
-                    <?php $this->render_recent_issues(); ?>
+                    <?php $this->render_recent_issues('top'); ?>
+
+                    <?php
+                    if ($no_account) {
+                        Queryra_Onboarding::render_account_card('queryra-ob-key');
+                    }
+                    ?>
 
                     <form method="post" action="options.php">
                         <?php settings_fields('queryra_settings_general'); ?>
 
-                        <div class="queryra-card">
+                        <div class="queryra-card<?php echo $no_account ? ' queryra-ob-key' : ''; ?>"<?php echo $no_account ? ' id="queryra-ob-key"' : ''; ?>>
+                            <?php
+                            if ($no_account) {
+                                Queryra_Onboarding::render_key_hint();
+                            }
+                            ?>
                             <h2>
                                 <span class="dashicons dashicons-admin-generic" style="font-size: 24px; width: 24px; height: 24px; margin-right: 8px;"></span>
                                 Settings
@@ -1281,7 +1237,7 @@ class Queryra_Admin {
                                             <strong>Enable Queryra AI Search</strong>
                                         </label>
                                         <p class="description" style="margin-top: 8px;">
-                                            When enabled, WordPress native search will automatically use Queryra AI for intelligent, semantic search results.
+                                            <?php esc_html_e('When this is on, your site\'s search box finds what people describe, not only exact words. Your theme and design stay the same.', 'queryra-ai-search'); ?>
                                         </p>
                                         <?php if (!empty($api_key) && $ai_search === '1'): ?>
                                             <p style="margin-top: 10px;">
@@ -1289,7 +1245,7 @@ class Queryra_Admin {
                                                     <span class="dashicons dashicons-search" style="font-size: 16px; width: 16px; height: 16px; vertical-align: text-bottom;"></span>
                                                     Try a test search
                                                 </a>
-                                                <span class="description" style="margin-left: 6px;">Run a sample query in the wizard sandbox.</span>
+                                                <span class="description" style="margin-left: 6px;"><?php esc_html_e('See what shoppers would find.', 'queryra-ai-search'); ?></span>
                                             </p>
                                         <?php endif; ?>
                                     </td>
@@ -1298,29 +1254,44 @@ class Queryra_Admin {
 
                             <p style="margin-top: 20px;">
                                 <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/api-keys')); ?>" target="_blank" rel="noopener" class="button button-secondary">
-                                    Open Dashboard
+                                    <?php esc_html_e('Open Queryra dashboard', 'queryra-ai-search'); ?>
                                     <span class="dashicons dashicons-external" style="font-size: 14px; width: 14px; height: 14px; margin-left: 5px;"></span>
                                 </a>
                             </p>
+                            <?php
+                            // The page's own Save button sits below another card;
+                            // someone pasting a first key should not have to find it.
+                            if ($no_account) {
+                                submit_button(__('Save key', 'queryra-ai-search'), 'primary', 'queryra-save-key', false);
+                            }
+                            ?>
                         </div>
 
-                        <?php
-                        // Show "tell your visitors about AI search" tip only when AI is enabled
-                        // and the user hasn't dismissed it yet.
-                        if ($ai_search === '1') {
-                            self::render_ux_tip();
-                        }
-                        ?>
-
+                        <?php if ($no_account): ?>
+                        <details class="queryra-card queryra-ob-more">
+                            <summary><?php esc_html_e('AI Discoverability', 'queryra-ai-search'); ?></summary>
+                        <?php else: ?>
                         <div class="queryra-card">
                             <h2>
                                 <span class="dashicons dashicons-share-alt2" style="font-size: 24px; width: 24px; height: 24px; margin-right: 8px;"></span>
-                                AI Discoverability
+                                <?php esc_html_e('AI Discoverability', 'queryra-ai-search'); ?>
                             </h2>
+                        <?php endif; ?>
+                            <?php
+                            // Closed for everyone except the owner whose own file
+                            // is in the way: the warning and the snippet to copy
+                            // are in here, and they are the one thing to do.
+                            $llms_state      = Queryra_LLMS::detect_static_file_state('llms.txt');
+                            $llms_full_state = Queryra_LLMS::detect_static_file_state('llms-full.txt');
+                            $llms_todo       = !in_array($llms_state, array('none', 'has_section'), true)
+                                || !in_array($llms_full_state, array('none', 'has_section'), true);
+                            ?>
                             <p>
-                                Help LLMs (ChatGPT, Perplexity, Claude, Google AI Overviews) discover this site and its AI search capability.
-                                Improves how AI assistants describe your store to users.
+                                <?php esc_html_e('Helps ChatGPT, Perplexity and Google understand your site.', 'queryra-ai-search'); ?>
+                                <?php if (!$llms_todo) { esc_html_e("You don't need to do anything here.", 'queryra-ai-search'); } ?>
                             </p>
+                            <details<?php echo $llms_todo ? ' open' : ''; ?>>
+                            <summary style="cursor: pointer;"><?php esc_html_e('Technical details', 'queryra-ai-search'); ?></summary>
                             <p style="background:#f0f6fc;border-left:4px solid #2271b1;padding:8px 12px;margin:12px 0;">
                                 <strong>Safe by design:</strong> nothing is written to your filesystem. All discoverability files are generated on-the-fly when an AI crawler asks for them. If a real <code>llms.txt</code> already exists on your server, it always takes priority.
                             </p>
@@ -1359,11 +1330,7 @@ class Queryra_Admin {
                                         </p>
                                     </td>
                                 </tr>
-                                <?php
-                                $llms_state      = Queryra_LLMS::detect_static_file_state('llms.txt');
-                                $llms_full_state = Queryra_LLMS::detect_static_file_state('llms-full.txt');
-                                $llms_helper     = new Queryra_LLMS();
-                                ?>
+                                <?php $llms_helper = new Queryra_LLMS(); ?>
                                 <tr>
                                     <th scope="row">/llms.txt</th>
                                     <td>
@@ -1479,10 +1446,13 @@ class Queryra_Admin {
                                 });
                             })(jQuery);
                             </script>
-                        </div>
+                            </details>
+                        <?php echo $no_account ? '</details>' : '</div>'; ?>
 
                         <?php submit_button('Save Settings'); ?>
                     </form>
+
+                    <?php $this->render_recent_issues('recent'); ?>
 
                     <?php $this->render_site_profile_setting(); ?>
 
@@ -1571,10 +1541,6 @@ class Queryra_Admin {
                                                    <?php checked($auto_sync, '1'); ?>>
                                             <strong>Automatically import content to Queryra when published or updated</strong>
                                         </label>
-                                        <p class="description" style="margin-top: 8px;">
-                                            <span class="dashicons dashicons-chart-line" style="font-size: 16px; width: 16px; height: 16px;"></span>
-                                            <strong>Search Boost:</strong> All posts/pages: 0.5 | Sticky posts: 1.0
-                                        </p>
                                     </td>
                                 </tr>
                             </table>
@@ -1590,7 +1556,7 @@ class Queryra_Admin {
                             <span class="dashicons dashicons-list-view" style="font-size: 24px; width: 24px; height: 24px; margin-right: 8px;"></span>
                             Records in Queryra
                         </h2>
-                        <p style="color: #646970;">Records are your WordPress content (posts, pages, products) imported to Queryra. AI uses these records to understand your content and deliver accurate search results.</p>
+                        <p style="color: #646970;"><?php esc_html_e('Records are your products, posts and pages copied to Queryra so AI can search them.', 'queryra-ai-search'); ?></p>
 
                         <table class="form-table" style="background: #f9f9f9; padding: 20px; border-radius: 5px; margin: 20px 0;">
                             <?php if (!empty($api_key) && $stats): ?>
@@ -1838,29 +1804,19 @@ class Queryra_Admin {
                                 <span class="dashicons dashicons-upload" style="font-size: 20px; width: 20px; height: 20px;"></span>
                                 Import Content to Queryra
                             </h3>
-                            <p style="color: #646970; margin: 10px 0;">Send all published posts and pages to Queryra for indexing</p>
+                            <p style="color: #646970; margin: 10px 0;"><?php esc_html_e('Copy your content to Queryra. Keep this tab open until it finishes. If it stops, just click again.', 'queryra-ai-search'); ?></p>
                             <button type="button" id="queryra-sync-all" class="button button-primary" style="margin-top: 10px;">
                                 <span class="dashicons dashicons-upload" style="font-size: 16px; width: 16px; height: 16px; margin-top: 4px;"></span>
                                 Import All to Queryra
                             </button>
-                            <p class="description" style="margin-top: 8px;">
-                                <span class="dashicons dashicons-info" style="font-size: 14px; width: 14px; height: 14px;"></span>
-                                Content is imported in batches. Keep this tab open during import. If interrupted, you can safely re-run.
-                            </p>
-                            <div id="queryra-sync-status" style="margin-top: 10px;"></div>
+                            <div><div id="queryra-sync-status" style="margin-top: 10px;"></div></div>
                         </div>
 
-                        <p style="color: #646970; margin-top: 20px;">View all indexed content in Queryra Dashboard:</p>
-                        <ul style="color: #646970; margin-left: 20px;">
-                            <li>Browse all imported posts, pages, and products</li>
-                            <li>View record details (title, content, metadata)</li>
-                            <li>Delete individual records</li>
-                            <li>Filter and search your indexed content</li>
-                        </ul>
+                        <p style="color: #646970; margin-top: 20px;"><?php esc_html_e('See what Queryra has from your site, or remove single items.', 'queryra-ai-search'); ?></p>
 
                         <p style="margin-top: 20px;">
                             <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/records')); ?>" target="_blank" rel="noopener" class="button button-secondary">
-                                Open Dashboard
+                                <?php esc_html_e('Open Queryra dashboard', 'queryra-ai-search'); ?>
                                 <span class="dashicons dashicons-external" style="font-size: 14px; width: 14px; height: 14px; margin-left: 5px;"></span>
                             </a>
                         </p>
@@ -1875,8 +1831,7 @@ class Queryra_Admin {
                         </h2>
 
                         <p style="color: #646970; line-height: 1.6;">
-                            Sync prepares your <strong>imported records</strong> (posts, pages, products in Queryra) for AI search.
-                            Only content that has been imported to Records can be synced and made searchable.
+                            <?php esc_html_e('Sync lets AI read your content. Import first in Records, then run Sync. New products and posts can be found after the next sync.', 'queryra-ai-search'); ?>
                         </p>
 
                         <?php if (!empty($api_key) && $stats): ?>
@@ -1970,11 +1925,11 @@ class Queryra_Admin {
                         <div style="background: #e7f3ff; border-left: 4px solid #2271b1; padding: 15px; margin: 20px 0; border-radius: 3px;">
                             <p style="margin: 0 0 10px 0;">
                                 <span class="dashicons dashicons-info" style="font-size: 20px; width: 20px; height: 20px;"></span>
-                                <strong style="font-size: 15px;">Sync is a resource-intensive process</strong>
+                                <strong style="font-size: 15px;"><?php esc_html_e('How often can I sync?', 'queryra-ai-search'); ?></strong>
                             </p>
                             <p style="margin: 0 0 10px 0; color: #2c3338; line-height: 1.6;">
-                                Sync analyzes and processes your content for AI understanding. This takes significant
-                                computing resources, so how often it can run depends on your plan.
+                                <?php esc_html_e('It depends on your plan. Higher plans can sync more often, and on the top plan new products appear in search by themselves.', 'queryra-ai-search'); ?>
+                                <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing')); ?>" target="_blank" rel="noopener"><?php esc_html_e('See plans', 'queryra-ai-search'); ?></a>
                             </p>
                             <?php
                             // A date computed for THIS account, never a rule restated
@@ -2006,11 +1961,10 @@ class Queryra_Admin {
                                 Run Sync
                             </h3>
                             <p style="color: #646970; margin: 10px 0; line-height: 1.6;">
-                                Sync happens in Queryra Dashboard where your records are processed and prepared for AI search.
-                                View sync history, logs, and trigger sync manually.
+                                <?php esc_html_e('Open your Queryra account and start the sync there.', 'queryra-ai-search'); ?>
                             </p>
                             <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard/sync')); ?>" target="_blank" rel="noopener" class="button button-secondary" style="margin-top: 10px;">
-                                Open Dashboard
+                                <?php esc_html_e('Open Queryra dashboard', 'queryra-ai-search'); ?>
                                 <span class="dashicons dashicons-external" style="font-size: 14px; width: 14px; height: 14px; margin-left: 5px;"></span>
                             </a>
                         </div>
@@ -2198,19 +2152,18 @@ class Queryra_Admin {
                                 <div style="background: #e7f3ff; border-left: 4px solid #2271b1; padding: 15px; margin: 20px 0;">
                                     <h4 style="margin: 0 0 10px 0; font-size: 14px;">
                                         <span class="dashicons dashicons-info" style="font-size: 18px; width: 18px; height: 18px;"></span>
-                                        What's Automatically Included for Products
+                                        <?php esc_html_e('What AI knows about your products', 'queryra-ai-search'); ?>
                                     </h4>
                                     <p style="margin: 0 0 10px 0; font-size: 13px;">
-                                        When you enable product search, Queryra automatically includes these fields in AI embeddings:
+                                        <?php esc_html_e('When product search is on, Queryra gets these details:', 'queryra-ai-search'); ?>
                                     </p>
                                     <ul style="margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.8;">
                                         <li><strong>Product Title & Description</strong> - Full product content</li>
                                         <li><strong>Short Description</strong> - Product summary</li>
                                         <li><strong>SKU</strong> - Product code for exact matches</li>
                                         <li><strong>Price & Stock</strong> - Current pricing and availability</li>
-                                        <li><strong>Product Categories & Tags</strong> - Taxonomy classification</li>
+                                        <li><strong><?php esc_html_e('Categories and tags', 'queryra-ai-search'); ?></strong></li>
                                         <li><strong>Attributes</strong> - Color, Size, Material, and custom attributes</li>
-                                        <li><strong>Featured Products</strong> - Boosted ranking (like sticky posts)</li>
                                     </ul>
                                 </div>
 
@@ -2225,10 +2178,13 @@ class Queryra_Admin {
                             // tests/test-point-04-settings-groups.php, which
                             // reads the name="" attributes out of this file.
                             $ucp_on        = class_exists('Queryra_UCP') && Queryra_UCP::is_enabled();
-                            $ucp_available = class_exists('Queryra_UCP') && Queryra_UCP::available();
-                            $ucp_ai_live   = class_exists('Queryra_Search_Integration')
-                                && Queryra_Search_Integration::ai_search_is_live();
                             $ucp_count     = class_exists('Queryra_UCP') ? Queryra_UCP::count_sentence() : '';
+
+                            // What is still missing, in the order it has to be
+                            // fixed, above the switch that is one of its steps.
+                            if (class_exists('Queryra_UCP_Checklist')) {
+                                Queryra_UCP_Checklist::render();
+                            }
                             ?>
                             <div class="queryra-card">
                                 <h2>
@@ -2256,16 +2212,6 @@ class Queryra_Admin {
                                             <p class="description" style="margin-top: 8px;">
                                                 <?php esc_html_e('When AI assistants search your store through WooCommerce AI shopping, show them Queryra results. These searches count toward your plan.', 'queryra-ai-search'); ?>
                                             </p>
-
-                                            <?php if (!$ucp_available): ?>
-                                                <p class="description" style="margin-top: 10px; padding: 8px 10px; background: #fcf9e8; border-left: 3px solid #dba617;">
-                                                    <?php esc_html_e('AI shopping is off in WooCommerce, so no assistant can reach your catalogue yet. Turn it on first, under WooCommerce → Settings → AI tools → AI shopping. Until then this switch has no effect.', 'queryra-ai-search'); ?>
-                                                </p>
-                                            <?php elseif (!$ucp_ai_live): ?>
-                                                <p class="description" style="margin-top: 10px; padding: 8px 10px; background: #fcf9e8; border-left: 3px solid #dba617;">
-                                                    <?php esc_html_e('These are the same results your own search box serves, so this needs AI search switched on and an API key. Without both, assistants keep getting WooCommerce results.', 'queryra-ai-search'); ?>
-                                                </p>
-                                            <?php endif; ?>
 
                                             <?php if ($ucp_count !== ''): ?>
                                                 <p class="description" style="margin-top: 10px;">
@@ -2309,7 +2255,6 @@ class Queryra_Admin {
                                 <ul style="line-height: 1.8;">
                                     <li>Include products in AI search results</li>
                                     <li>Automatically sync product data (title, description, SKU, categories, tags, attributes)</li>
-                                    <li>Boost featured products in search rankings</li>
                                     <li>Enable customers to find products using natural language queries</li>
                                 </ul>
                                 <p style="margin-bottom: 0;">
@@ -2334,17 +2279,8 @@ class Queryra_Admin {
                             </h2>
 
                             <div class="queryra-info-box" style="background: #e7f3ff; border-left: 4px solid #2271b1; padding: 15px; margin: 15px 0;">
-                                <p style="margin: 0 0 12px 0;">
-                                    <strong>How cache reduces API calls:</strong>
-                                </p>
-                                <ul style="margin: 5px 0 5px 20px; padding: 0; list-style: disc;">
-                                    <li><strong>Without cache:</strong> Every search = 1 API call</li>
-                                    <li><strong>With cache:</strong> Same search repeated = 0 API calls</li>
-                                    <li><strong>Result:</strong> 10x-100x fewer API calls, faster responses</li>
-                                </ul>
-                                <p style="margin: 12px 0 0 0; font-size: 13px; color: #646970;">
-                                    Cache is managed automatically by WordPress using Transients API.
-                                    <a href="https://developer.wordpress.org/apis/transients/" target="_blank" rel="noopener" style="color: #2271b1;">Learn about WordPress Transients →</a>
+                                <p style="margin: 0;">
+                                    <?php esc_html_e('When someone repeats a search, your site can show the saved answer. It is faster and does not use up your monthly searches.', 'queryra-ai-search'); ?>
                                 </p>
                             </div>
 
@@ -2364,7 +2300,7 @@ class Queryra_Admin {
                                             <option value="-1" <?php selected($cache_duration, -1); ?>>Forever (until cleared)</option>
                                         </select>
                                         <p class="description" style="margin-top: 8px;">
-                                            How long to cache search results. Longer = fewer API calls, but slower updates when content changes.
+                                            <?php esc_html_e('Longer saves more searches. Shorter shows changes sooner.', 'queryra-ai-search'); ?>
                                         </p>
                                     </td>
                                 </tr>
@@ -2379,7 +2315,7 @@ class Queryra_Admin {
                                 Clear Cache
                             </h3>
                             <p style="color: #646970; margin-bottom: 15px;">
-                                Clears all cached search results. Next search will fetch fresh data from Queryra API.
+                                <?php esc_html_e('Still see old results after a sync? Clear the saved answers.', 'queryra-ai-search'); ?>
                             </p>
                             <button type="button" id="queryra-clear-cache" class="button button-secondary">
                                 <span class="dashicons dashicons-trash" style="font-size: 16px; width: 16px; height: 16px; margin-top: 4px;"></span>
@@ -2424,7 +2360,7 @@ class Queryra_Admin {
                                             <strong><?php esc_html_e('Show instant product suggestions as customers type', 'queryra-ai-search'); ?></strong>
                                         </label>
                                         <p class="description" style="margin-top: 8px;">
-                                            <?php esc_html_e('If your theme already shows its own suggestions, leave this off — two dropdowns at once is worse than either.', 'queryra-ai-search'); ?>
+                                            <?php esc_html_e('Does your theme or another plugin already show suggestions? Leave this off, so shoppers don\'t see two lists.', 'queryra-ai-search'); ?>
                                         </p>
 
                                         <?php
@@ -2437,7 +2373,7 @@ class Queryra_Admin {
                                         // them; it says what to do.
                                         ?>
                                         <p class="description" style="margin-top: 8px;">
-                                            <?php esc_html_e('If your site uses a page cache — WP Super Cache, WP Rocket, LiteSpeed and the like — clear the whole cache after switching this on or off, not just the current page: visitors keep being served the old version, and you will not notice, because being logged in bypasses the cache.', 'queryra-ai-search'); ?>
+                                            <?php esc_html_e('Using a page cache? Clear the whole cache after you turn this on or off, so visitors see the change too.', 'queryra-ai-search'); ?>
                                         </p>
 
                                         <?php if (!$woo_here): ?>
@@ -2452,11 +2388,11 @@ class Queryra_Admin {
                                             </p>
                                         <?php elseif ($ai_live): ?>
                                             <p class="description" style="margin-top: 10px;">
-                                                <?php esc_html_e('The last row of the dropdown hands the query to Queryra AI, so a shopper who describes what they want instead of naming it still gets an answer.', 'queryra-ai-search'); ?>
+                                                <?php esc_html_e('The last line of the list searches with AI, so shoppers can also describe what they need.', 'queryra-ai-search'); ?>
                                             </p>
                                         <?php else: ?>
                                             <p class="description" style="margin-top: 10px;">
-                                                <?php esc_html_e('Suggestions work without a Queryra API key — they are matched here, in your shop. With a key, the last row also searches with AI for queries that do not match a product name.', 'queryra-ai-search'); ?>
+                                                <?php esc_html_e('Works without an account. Connect a free account and turn on AI search, and the last line also searches with AI.', 'queryra-ai-search'); ?>
                                             </p>
                                         <?php endif; ?>
                                     </td>
@@ -2480,21 +2416,21 @@ class Queryra_Admin {
                         <div class="queryra-card">
                             <h3><?php esc_html_e('Dropdown texts', 'queryra-ai-search'); ?></h3>
                             <p style="color: #646970;">
-                                <?php esc_html_e('Leave a field empty to keep the text shown below it, in your site\'s language where this plugin has been translated. Fill one in and your shoppers see exactly what you type, untranslated.', 'queryra-ai-search'); ?>
+                                <?php esc_html_e('Want different wording? Type it here. Empty fields keep the default text. Your own text is shown as typed, in every language.', 'queryra-ai-search'); ?>
                             </p>
                             <p style="color: #646970;">
                                 <?php
                                 // Said out loud, because an owner who writes "with AI"
                                 // into the second field undoes the one guarantee the
                                 // two fields exist for.
-                                esc_html_e('There are two last-row texts because the dropdown only promises AI when the search really will reach Queryra. Without a key, with the switch off, during an outage or with the monthly allowance spent, it shows the second one instead. Please do not mention AI there.', 'queryra-ai-search');
+                                esc_html_e('Shoppers see the first text when AI search works, and the second when it is off or your monthly searches are used up. Don\'t mention AI in the second one.', 'queryra-ai-search');
                                 ?>
                             </p>
 
                             <table class="form-table">
                                 <tr>
                                     <th scope="row">
-                                        <label for="queryra_ls_text_ai"><?php esc_html_e('Last row, when the search reaches Queryra', 'queryra-ai-search'); ?></label>
+                                        <label for="queryra_ls_text_ai"><?php esc_html_e('Last line, AI search on', 'queryra-ai-search'); ?></label>
                                     </th>
                                     <td>
                                         <input type="text"
@@ -2502,13 +2438,15 @@ class Queryra_Admin {
                                                name="queryra_ls_text_ai"
                                                class="regular-text"
                                                maxlength="<?php echo esc_attr(Queryra_Live_Search::TEXT_MAX); ?>"
-                                               placeholder="<?php echo esc_attr(__('Search with AI: “%s”', 'queryra-ai-search')); ?>"
+                                               placeholder="<?php
+                                                   /* translators: %s is the phrase the customer typed, shown here as an example of what the row will say. */
+                                                   echo esc_attr(__('Search with AI: “%s”', 'queryra-ai-search')); ?>"
                                                value="<?php echo esc_attr(get_option('queryra_ls_text_ai', '')); ?>">
                                     </td>
                                 </tr>
                                 <tr>
                                     <th scope="row">
-                                        <label for="queryra_ls_text_plain"><?php esc_html_e('Last row, when it does not', 'queryra-ai-search'); ?></label>
+                                        <label for="queryra_ls_text_plain"><?php esc_html_e('Last line, AI search off', 'queryra-ai-search'); ?></label>
                                     </th>
                                     <td>
                                         <input type="text"
@@ -2516,13 +2454,15 @@ class Queryra_Admin {
                                                name="queryra_ls_text_plain"
                                                class="regular-text"
                                                maxlength="<?php echo esc_attr(Queryra_Live_Search::TEXT_MAX); ?>"
-                                               placeholder="<?php echo esc_attr(__('Search: “%s”', 'queryra-ai-search')); ?>"
+                                               placeholder="<?php
+                                                   /* translators: %s is the phrase the customer typed, shown here as an example of what the row will say. */
+                                                   echo esc_attr(__('Search: “%s”', 'queryra-ai-search')); ?>"
                                                value="<?php echo esc_attr(get_option('queryra_ls_text_plain', '')); ?>">
                                     </td>
                                 </tr>
                                 <tr>
                                     <th scope="row">
-                                        <label for="queryra_ls_text_none"><?php esc_html_e('When nothing matched', 'queryra-ai-search'); ?></label>
+                                        <label for="queryra_ls_text_none"><?php esc_html_e('No matching products, AI search off', 'queryra-ai-search'); ?></label>
                                     </th>
                                     <td>
                                         <input type="text"
@@ -2539,13 +2479,13 @@ class Queryra_Admin {
                             <p class="description">
                                 <?php echo esc_html(sprintf(
                                     /* translators: 1: the literal placeholder %s, 2: how many characters a text may have. */
-                                    __('%1$s is replaced with what the shopper typed, and only the first one in a text counts. Leave it out and the text shows without the query. Up to %2$s characters, plain text: tags and links are removed.', 'queryra-ai-search'),
+                                    __('%1$s is where the shopper\'s words appear. Up to %2$s characters, plain text only.', 'queryra-ai-search'),
                                     '%s',
                                     number_format_i18n(Queryra_Live_Search::TEXT_MAX)
                                 )); ?>
                             </p>
                             <p class="description">
-                                <?php esc_html_e('These texts are part of the page your visitors are served, so clear your page cache after changing them, the same as when switching suggestions on or off.', 'queryra-ai-search'); ?>
+                                <?php esc_html_e('Clear your page cache after changing these texts.', 'queryra-ai-search'); ?>
                             </p>
 
                             <?php submit_button(); ?>
@@ -2554,7 +2494,7 @@ class Queryra_Admin {
                         <div class="queryra-card">
                             <h3><?php esc_html_e('If your theme has no search field', 'queryra-ai-search'); ?></h3>
                             <p style="color: #646970;">
-                                <?php esc_html_e('Suggestions attach themselves to the search field your theme already renders. Some block themes render none on the home page or the shop page — place this shortcode where you want a field:', 'queryra-ai-search'); ?>
+                                <?php esc_html_e('No search box on your home or shop page? Place this shortcode where you want one:', 'queryra-ai-search'); ?>
                             </p>
                             <p><code>[queryra_search]</code></p>
                         </div>
@@ -2584,7 +2524,7 @@ class Queryra_Admin {
                                 </th>
                                 <td>
                                     <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard')); ?>" target="_blank" rel="noopener" class="button button-secondary">
-                                        Open Dashboard
+                                        <?php esc_html_e('Open Queryra dashboard', 'queryra-ai-search'); ?>
                                         <span class="dashicons dashicons-external" style="font-size: 14px; width: 14px; height: 14px; margin-left: 5px;"></span>
                                     </a>
                                     <p class="description">Manage your synced records, view usage stats, and configure settings</p>
@@ -2613,7 +2553,7 @@ class Queryra_Admin {
                                         Visit Forum
                                         <span class="dashicons dashicons-external" style="font-size: 14px; width: 14px; height: 14px; margin-left: 5px;"></span>
                                     </a>
-                                    <p class="description">Independent community support on WordPress.org</p>
+                                    <p class="description"><?php esc_html_e('Ask on the WordPress.org forum. We answer there.', 'queryra-ai-search'); ?></p>
                                 </td>
                             </tr>
                             <?php
@@ -2629,25 +2569,36 @@ class Queryra_Admin {
                                     Need more records or searches?
                                 </th>
                                 <td>
-                                    <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard')); ?>" target="_blank" rel="noopener" class="button button-secondary">
-                                        Open Dashboard
+                                    <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing')); ?>" target="_blank" rel="noopener" class="button button-primary">
+                                        <?php esc_html_e('See plans', 'queryra-ai-search'); ?>
                                         <span class="dashicons dashicons-external" style="font-size: 14px; width: 14px; height: 14px; margin-left: 5px;"></span>
                                     </a>
-                                    <p class="description">If you need more space for testing — more products or posts than your current limit — feel free to send us a request from the dashboard.</p>
+                                    <p class="description"><?php
+                                        echo wp_kses(
+                                            sprintf(
+                                                /* translators: %s: link to the Queryra dashboard. */
+                                                __('Choose a plan with more searches and records. Still testing? Send us a request from %s.', 'queryra-ai-search'),
+                                                '<a href="' . esc_url(Queryra_Search::tracked_url('https://queryra.com/dashboard')) . '" target="_blank" rel="noopener">' . esc_html__('your Queryra dashboard', 'queryra-ai-search') . '</a>'
+                                            ),
+                                            array('a' => array('href' => array(), 'target' => array(), 'rel' => array()))
+                                        );
+                                    ?></p>
                                 </td>
                             </tr>
                             <tr>
                                 <th scope="row">
                                     <span class="dashicons dashicons-admin-generic" style="font-size: 20px; width: 20px; height: 20px;"></span>
-                                    Instance ID
+                                    <?php esc_html_e('Support code', 'queryra-ai-search'); ?>
                                 </th>
                                 <td>
                                     <code style="padding: 4px 8px; background: #f0f0f0; user-select: all;"><?php echo esc_html(get_option('queryra_instance_id', 'N/A')); ?></code>
-                                    <p class="description">Share this with support if requested</p>
+                                    <p class="description"><?php esc_html_e('Send us this if we ask for it.', 'queryra-ai-search'); ?></p>
                                 </td>
                             </tr>
                         </table>
                     </div>
+
+                    <?php $this->render_recent_issues('all'); ?>
 
                     <?php $this->render_filters_reference(); ?>
 
@@ -2960,6 +2911,12 @@ class Queryra_Admin {
                                                 number_format_i18n($searches_used),
                                                 number_format_i18n($searches_limit)
                                             )); ?>
+                                        <?php
+                                        // The box above carries its own link once searches
+                                        // run out or AI search is paused. Never both.
+                                        if (!($plugin_enabled && $has_synced && ($searches_spent || !$window_open))): ?>
+                                            <a href="<?php echo esc_url(Queryra_Search::tracked_url('https://queryra.com/pricing')); ?>" target="_blank" rel="noopener"><?php esc_html_e('See plans', 'queryra-ai-search'); ?></a>
+                                        <?php endif; ?>
                                     </p>
                                 <?php endif; ?>
                                 <?php if (!$window_open): ?>
@@ -2975,8 +2932,8 @@ class Queryra_Admin {
                     <?php endif; ?>
 
                     <div class="queryra-card">
-                        <h3>Support</h3>
-                        <p>Need help? Contact us:</p>
+                        <h3><?php esc_html_e('Support', 'queryra-ai-search'); ?></h3>
+                        <p><a href="https://wordpress.org/support/plugin/queryra-ai-search/" target="_blank" rel="noopener"><?php esc_html_e('Ask on the WordPress.org forum', 'queryra-ai-search'); ?></a></p>
                         <p><a href="mailto:contact@queryra.com">contact@queryra.com</a></p>
                     </div>
                 </div>
@@ -3033,17 +2990,4 @@ class Queryra_Admin {
         }
     }
 
-    /**
-     * AJAX: Persist that the user has dismissed the "tell visitors about AI search" tip.
-     * Shared option between Settings tab and wizard step 4.
-     */
-    public function ajax_dismiss_ux_tip() {
-        check_ajax_referer('queryra_dismiss_ux_tip');
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error('Unauthorized', 403);
-            return;
-        }
-        update_option('queryra_ux_tip_dismissed', '1');
-        wp_send_json_success();
-    }
 }

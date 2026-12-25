@@ -120,7 +120,7 @@ class Queryra_Live_Search {
      */
     public function __construct() {
         add_action('wp_footer', array($this, 'print_bootstrap'), 20);
-        add_shortcode('queryra_search', array($this, 'shortcode'));
+        add_shortcode('queryra_search', array(__CLASS__, 'shortcode'));
     }
 
     /**
@@ -386,13 +386,15 @@ class Queryra_Live_Search {
      * renders no search field on the home page or the shop page at all, so
      * there is nothing there to attach to.
      *
+     * Rendered whether or not suggestions are on: with the switch off it is an
+     * ordinary search box, never the bare words [queryra_search] on a page.
+     *
      * @param array $atts
      * @return string
      */
-    public function shortcode($atts = array()) {
-        if (!self::is_enabled()) {
-            return '';
-        }
+    public static function shortcode($atts = array()) {
+        // Without WooCommerce there are no products to limit the search to.
+        $products = self::woocommerce_active();
 
         $atts = shortcode_atts(array(
             'placeholder' => __('Search products…', 'queryra-ai-search'),
@@ -405,7 +407,7 @@ class Queryra_Live_Search {
             '<form role="search" method="get" class="queryra-search-form" action="%1$s">'
             . '<label class="screen-reader-text" for="%2$s">%3$s</label>'
             . '<input type="search" id="%2$s" class="queryra-search-field" name="s" value="%4$s" placeholder="%5$s" autocomplete="off" />'
-            . '<input type="hidden" name="post_type" value="product" />'
+            . ($products ? '<input type="hidden" name="post_type" value="product" />' : '')
             . '<button type="submit" class="queryra-search-submit">%6$s</button>'
             . '</form>',
             esc_url(home_url('/')),

@@ -3,7 +3,7 @@ Contributors: queryra, aisearch
 Tags: ai search, semantic search, woocommerce search, product search, live search
 Requires at least: 5.8
 Tested up to: 7.2
-Stable tag: 1.5.8
+Stable tag: 1.5.9
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -204,11 +204,10 @@ what they need
 comes first. AI search also covers titles, descriptions, categories, tags and
 attributes
 * **Semantic Search Ranking** – AI ranks results by meaning, not alphabetical order
-* **Featured Products Rank Higher** – Featured WooCommerce products and sticky
-posts are boosted automatically
 * **Live Product Search** – Instant suggestions as customers type, matched in
 your own shop. Off by default; switch it on in Queryra → Live Search
-* **Auto-Sync** – New WooCommerce products indexed automatically on publish
+* **Automatic Import** – New products are sent to Queryra when you publish
+them. Shoppers can find them after the next sync
 * **Search Analytics** – See what customers search for, including zero-result
 queries
 * **Page Builder Support** – Indexes content from Elementor, Beaver Builder, Breakdance, Oxygen automatically
@@ -456,7 +455,7 @@ Analytics to identify zero-result queries and fix gaps in your product catalog.
 A variable product is indexed as one record: the product itself, carrying its lowest price, its own SKU, and the full list of its attribute values. Individual variations are not indexed separately, so a variation-specific SKU is not searchable on its own. AI Search handles simple, variable, and virtual products.
 
 = Can I control which products appear first in search results? =
-In part, and without a settings screen: products you mark as Featured in WooCommerce, and posts you mark as sticky, rank higher automatically. There is no per-product or per-category boost setting beyond that — otherwise ranking follows meaning alone.
+Not today. Results are ordered by how well they match what the shopper typed, and there is no setting that puts chosen products first. Marking a product as Featured in WooCommerce does not move it up either.
 
 = Does AI Search work with Elementor / Beaver Builder / Oxygen page builders? =
 Yes. AI Search automatically extracts content from Elementor (`_elementor_data`),
@@ -495,7 +494,7 @@ posts and pages; optionally products), Queryra sends:
 * Text held in custom fields and page-builder layouts (ACF, Meta Box, Elementor, Beaver Builder, Breakdance, Oxygen) and in extra product tabs
 * Custom taxonomies: term names, keyed by taxonomy slug
 * For WooCommerce products: price, stock quantity, SKU, brand, short description, product attributes (e.g. Color, Size)
-* Featured/sticky flag (used to boost ranking of highlighted content)
+* Featured/sticky flag (stored with the record; it does not change the order of results)
 
 That's it. Queryra does not read private posts, drafts, password-protected
 posts, or products whose catalogue visibility keeps them out of search.
@@ -639,6 +638,23 @@ reporters in the changelog.
 
 == Changelog ==
 
+= 1.5.9 =
+* Added: the setup wizard starts with live suggestions you can turn on and try on your own products,
+before creating an account.
+* Added: without an account, the settings page shows only what works, and the dashboard shows the
+next step.
+* Added: WooCommerce → Settings → AI tools and Queryra → WooCommerce show what is left to do before
+AI assistants can search your store.
+* Changed: recent issues are written in plain sentences.
+* Changed: an AI assistant's price limit now reaches the ranking.
+* Changed: simpler wording in the settings and the setup wizard.
+* Fixed: version 1.5.8 loaded WooCommerce translations too early. On some multilingual stores,
+WooCommerce texts such as "Add to cart" could appear in the wrong language.
+* Fixed: on sites that display PHP errors, the same problem showed a "translation loading" notice,
+which could block login, saving settings and live search suggestions.
+* Fixed: AI search starts by itself after an import run from the Queryra panel.
+* Fixed: Relevanssi and ACF: Better Search no longer filter results that came from Queryra.
+
 = 1.5.8 =
 * Added: **AI shopping results**. AI assistants that search your store through WooCommerce AI
 shopping can now find products by meaning, not only by title and SKU. Off by default; switch it on
@@ -709,6 +725,11 @@ not exist.
 For the full changelog history, see changelog.txt.
 
 == Upgrade Notice ==
+
+= 1.5.9 =
+Recommended for everyone on 1.5.8. Fixes WooCommerce texts showing in the wrong language on some
+multilingual stores, and a notice that could block login, saving settings and live search on sites
+that display PHP errors.
 
 = 1.5.8 =
 AI assistants that search your store through WooCommerce AI shopping can now get Queryra results,

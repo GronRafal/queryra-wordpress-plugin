@@ -241,7 +241,12 @@ check('labelled for screen readers', strpos($form, 'screen-reader-text') !== fal
 check('and it does not autocomplete', strpos($form, 'autocomplete="off"') !== false, true);
 
 queryra_reset(ls_connected(array('queryra_live_search' => '')));
-check('with the feature off it renders nothing', (new Queryra_Live_Search())->shortcode(array()), '');
+$plain = Queryra_Live_Search::shortcode(array());
+// It used to render nothing here, and was not even registered, so a page that
+// carried it showed shoppers the bare words [queryra_search].
+check('with suggestions off it is still a search box', strpos($plain, 'name="s"') !== false, true);
+check('and the plugin registers it without the feature',
+    (bool) preg_match('/\} else \{(?:\s*\/\/[^\n]*)*\s*add_shortcode\(\'queryra_search\'/', $plugin_src), true);
 
 echo "--- the script writes nodes, never markup ---\n";
 
@@ -406,11 +411,11 @@ $admin_src = file_get_contents(__DIR__ . '/../includes/class-queryra-admin.php')
 // logged in bypasses the cache. The plugin clears nobody's cache; the warning
 // is the whole mitigation, so it must not quietly disappear.
 check('the tab warns about page caches',
-    strpos($admin_src, 'clear the whole cache after switching this on or off') !== false, true);
-check('and names what a visitor sees if it is not cleared',
-    strpos($admin_src, 'visitors keep being served the old version') !== false, true);
+    strpos($admin_src, 'Clear the whole cache after you turn this on or off') !== false, true);
+check('and says who would miss the change',
+    strpos($admin_src, 'so visitors see the change too') !== false, true);
 check('the warning is translatable',
-    preg_match("/esc_html_e\('If your site uses a page cache/", $admin_src), 1);
+    preg_match("/esc_html_e\('Using a page cache\?/", $admin_src), 1);
 
 check('and the tab says why',
     strpos($admin_src, 'B2BKing is active on this shop') !== false, true);

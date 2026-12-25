@@ -33,7 +33,8 @@ TODO.md
 WORK_PLAN.md
 *_DRAFT.md
 
-# Keep scripts/ in Git (release.sh etc.)
+# Internal release tooling — Rafał's own, not part of the plugin
+scripts/
 
 # Documentation (dev only)
 docs/

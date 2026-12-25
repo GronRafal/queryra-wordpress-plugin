@@ -1,5 +1,38 @@
 *** Queryra – AI Semantic Search Changelog ***
 
+2026-12-25 - version 1.5.9
+* Added - The setup wizard starts with something that works before you have an
+  account: turn on live suggestions and try them on your own products, right on
+  that screen. If your shop page seems to have no search box, it says so and
+  shows two ways to add one.
+* Added - Without an account, the settings page shows only the tabs that do
+  something, and the dashboard shows a small card with the next step. The card
+  can be dismissed for good.
+* Added - A box in WooCommerce -> Settings -> AI tools, and a short list of steps
+  in Queryra -> WooCommerce, show what is left to do before AI assistants can
+  search your store.
+* Changed - Recent issues are written as plain sentences, with the technical
+  text under "Details". The whole list is on the Support tab.
+* Changed - The [queryra_search] shortcode shows a plain search box when live
+  suggestions are off, instead of its own name in brackets.
+* Changed - An AI assistant's price limit now reaches the ranking, so a search
+  with a budget no longer comes back almost empty.
+* Changed - Simpler wording in the settings and the setup wizard.
+* Fixed - 1.5.8 loaded WooCommerce's translations too early. On some
+  multilingual stores, where the language is chosen after plugins start,
+  WooCommerce texts such as "Add to cart" stayed in the store's default
+  language. The AI shopping module now attaches on init instead of asking
+  WooCommerce about its features on plugins_loaded.
+* Fixed - On sites that display PHP errors, the same problem showed a
+  "translation loading" notice, which could block login, saving settings and
+  live search suggestions.
+* Fixed - After an import started from the Queryra panel, shoppers kept getting
+  standard WordPress search until someone opened the plugin's page. The plugin
+  now checks by itself, in the background.
+* Fixed - Relevanssi and ACF: Better Search no longer filter or replace results
+  that came from Queryra. Searches Queryra does not answer are still theirs.
+* Removed - The "tell your visitors about AI search" tip.
+
 2026-12-24 - version 1.5.8
 * Added - Queryra results for WooCommerce AI shopping (UCP). AI assistants can
   now find products by meaning, not only by title and SKU. Off by default,
